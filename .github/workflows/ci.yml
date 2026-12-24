@@ -27,5 +27,9 @@ jobs:
       - name: Formatting (CSharpier)
         run: dotnet csharpier check .
 
+      # git credential-cache (used by GitCredentialCacheTests) refuses sockets in /tmp (1777);
+      # TMPDIR pointing to a runner-owned 0700 dir fixes it without touching the tests.
       - name: Tests
-        run: dotnet test --solution GhApp.slnx -c Release
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp" && chmod 700 "$RUNNER_TEMP/tmp"
+          TMPDIR="$RUNNER_TEMP/tmp" dotnet test --solution GhApp.slnx -c Release
