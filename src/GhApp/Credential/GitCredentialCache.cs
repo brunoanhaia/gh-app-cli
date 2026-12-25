@@ -1,6 +1,4 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Text;
+using System.Globalization;
 using GhApp.Git;
 using GhApp.Support;
 
@@ -29,6 +27,7 @@ internal interface IGitCredentialCache
 internal sealed class GitCredentialCache : IGitCredentialCache
 {
     private const int TimeoutSeconds = 3300;
+    private static readonly long MaxUnixSeconds = DateTimeOffset.MaxValue.ToUnixTimeSeconds();
     private readonly string? _socketPath;
 
     public GitCredentialCache(string? socketPath = null)
@@ -42,6 +41,8 @@ internal sealed class GitCredentialCache : IGitCredentialCache
         CancellationToken cancellationToken = default
     )
     {
+        ValidateField("domain", domain);
+        ValidateField("key", key);
         var request = $"protocol=https\nhost={domain}\npath={key}\n\n";
         var result = await RunAsync("get", request, cancellationToken);
         if (result.ExitCode != 0)
@@ -63,6 +64,10 @@ internal sealed class GitCredentialCache : IGitCredentialCache
         CancellationToken cancellationToken = default
     )
     {
+        ValidateField("domain", domain);
+        ValidateField("key", key);
+        ValidateField("username", username);
+        ValidateField("token", token);
         var request =
             $"protocol=https\nhost={domain}\npath={key}\nusername={username}\npassword={token}\npassword_expiry_utc={expires.ToUnixTimeSeconds()}\n\n";
         var result = await RunAsync("store", request, cancellationToken);
@@ -95,8 +100,14 @@ internal sealed class GitCredentialCache : IGitCredentialCache
             }
             else if (
                 name == "password_expiry_utc"
-                && long.TryParse(value, out var unixSeconds)
+                && long.TryParse(
+                    value,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var unixSeconds
+                )
                 && unixSeconds > 0
+                && unixSeconds <= MaxUnixSeconds
             )
             {
                 expires = DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
@@ -106,68 +117,35 @@ internal sealed class GitCredentialCache : IGitCredentialCache
         return string.IsNullOrEmpty(token) ? null : new CachedCredential(token, expires);
     }
 
-    private async Task<GitResult> RunAsync(
+    private Task<GitResult> RunAsync(
         string action,
         string input,
         CancellationToken cancellationToken
     )
     {
-        var startInfo = new ProcessStartInfo("git")
-        {
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            // A BOM would become part of the first protocol line and break parsing.
-            StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        startInfo.ArgumentList.Add("credential-cache");
-        startInfo.ArgumentList.Add($"--timeout={TimeoutSeconds}");
+        var args = new List<string> { "credential-cache", $"--timeout={TimeoutSeconds}" };
         if (_socketPath is not null)
         {
-            startInfo.ArgumentList.Add($"--socket={_socketPath}");
+            args.Add($"--socket={_socketPath}");
         }
-        startInfo.ArgumentList.Add(action);
+        args.Add(action);
+        return ProcessExecutor.RunAsync(
+            "git",
+            args,
+            input,
+            cancellationToken,
+            "git not found in PATH"
+        );
+    }
 
-        using var process = new Process { StartInfo = startInfo };
-        try
+    private static void ValidateField(string name, string value)
+    {
+        if (value.Contains('\r') || value.Contains('\n') || value.Contains('\0'))
         {
-            if (!process.Start())
-            {
-                throw new GhAppException("could not start git credential-cache");
-            }
+            throw new GhAppException(
+                $"credential cache {name} contains invalid control characters"
+            );
         }
-        catch (Win32Exception ex)
-        {
-            throw new GhAppException("git not found in PATH", ex);
-        }
-
-        await process.StandardInput.WriteAsync(input);
-        process.StandardInput.Close();
-
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-                // best effort
-            }
-            throw;
-        }
-
-        return new GitResult(process.ExitCode, await stdoutTask, await stderrTask);
     }
 
     private static string Detail(string stderr, string stdout)

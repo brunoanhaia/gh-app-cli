@@ -9,6 +9,11 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+    ignore:
+      # Keep Microsoft.Extensions.DependencyInjection aligned with net10.0.
+      - dependency-name: Microsoft.Extensions.DependencyInjection
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: /

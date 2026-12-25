@@ -6,7 +6,7 @@ umask 077
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 prefix="${HOME}/.local/bin"
 config_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/gh-app"
-binary="${script_dir}/bin/gh-app-linux-amd64"
+binary=""
 app_id=""
 installation_id=""
 organization=""
@@ -26,7 +26,7 @@ Install gh-app and configure a user-level GitHub App credential helper.
 
 Options:
   --binary PATH          Linux binary to install
-                         (default: ./bin/gh-app-linux-amd64)
+                         (default: ./bin/gh-app-linux-amd64 or arm64 by arch)
   --prefix DIR           Binary install directory
                          (default: ~/.local/bin)
   --config-dir DIR       Config directory
@@ -38,8 +38,8 @@ Options:
   --domain DOMAIN        GitHub domain (default: github.com)
   --username NAME        Credential username (default: x-access-token)
   --repo PATH            Run gh-app setup for this repository after install
-  --global-helper        Set credential.helper=gh-app globally, resetting
-                         inherited helpers. Affects all repositories.
+  --global-helper        Set credential.https://<domain>.helper=gh-app globally,
+                         resetting inherited helpers for that domain only.
   --verify               Run gh-app identity --verify after install
   --force                Overwrite an existing config/key
   -h, --help             Show this help
@@ -79,10 +79,40 @@ json_safe() {
     local value="$1"
     local label="$2"
     case "$value" in
-        *'"'*|*'\'*|*$'\n'*|*$'\r'*)
-            fail "$label contains an unsupported quote, backslash, or newline"
+        *'"'*|*'\'*|*$'\n'*|*$'\r'*|*[[:cntrl:]]*)
+            fail "$label contains an unsupported quote, backslash, or control character"
             ;;
     esac
+}
+
+validate_id() {
+    local value="$1"
+    local label="$2"
+    case "$value" in
+        ''|*[!0-9]*|0[0-9]*)
+            fail "$label must be a positive integer without leading zeros"
+            ;;
+        *) ;;
+    esac
+    [[ "$value" != "0" ]] || fail "$label must be greater than zero"
+}
+
+normalize_and_validate_domain() {
+    local input="$1"
+    local raw
+    raw="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')"
+    raw="${raw#https://}"
+    raw="${raw#http://}"
+    raw="${raw%/}"
+    raw="${raw%:443}"
+    [[ -n "$raw" ]] || fail "domain cannot be empty"
+    case "$raw" in
+        *[[:space:]]*|*'/'*|*'\\'*|*'?'*|*'#'*|*'@'*|*','*|*';'*)
+            fail "invalid domain: $input"
+            ;;
+        *) ;;
+    esac
+    printf '%s' "$raw"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -159,6 +189,14 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+if [[ -z "$binary" ]]; then
+    case "$(uname -m)" in
+        x86_64|amd64) binary="${script_dir}/bin/gh-app-linux-amd64" ;;
+        aarch64|arm64) binary="${script_dir}/bin/gh-app-linux-arm64" ;;
+        *) fail "unsupported architecture $(uname -m); pass --binary PATH" ;;
+    esac
+fi
+
 [ -f "$binary" ] || fail "binary not found: $binary"
 [ -r "$binary" ] || fail "binary is not readable: $binary"
 
@@ -172,9 +210,7 @@ target_key="$config_dir/private-key.pem"
 if [ -z "$app_id" ]; then
     app_id="$(prompt 'GitHub App ID')"
 fi
-case "$app_id" in
-    ''|*[!0-9]*) fail "App ID must be numeric" ;;
-esac
+validate_id "$app_id" "App ID"
 
 if [ -z "$installation_id" ] && [ -z "$organization" ]; then
     installation_id="$(prompt 'Installation ID (leave blank to use organization)')"
@@ -184,9 +220,7 @@ if [ -z "$installation_id" ] && [ -z "$organization" ]; then
 fi
 
 if [ -n "$installation_id" ]; then
-    case "$installation_id" in
-        *[!0-9]*) fail "installation ID must be numeric" ;;
-    esac
+    validate_id "$installation_id" "installation ID"
 fi
 if [ -z "$installation_id" ] && [ -z "$organization" ]; then
     fail "provide installation ID or organization"
@@ -202,32 +236,35 @@ if [ -n "$key_source" ]; then
     key_source="$(cd "$(dirname "$key_source")" && pwd)/$(basename "$key_source")"
 fi
 
+domain="$(normalize_and_validate_domain "$domain")"
 json_safe "$domain" "domain"
-case "$domain" in
-    *[[:space:]]*) fail "domain cannot contain whitespace" ;;
-esac
 json_safe "$username" "username"
 json_safe "$organization" "organization"
 json_safe "$config_path" "config path"
+json_safe "$target_key" "target key path"
 
 if [ -e "$config_path" ] && [ "$force" -eq 0 ]; then
     fail "config already exists: $config_path (use --force to replace it)"
-fi
-if [ -e "$config_path" ] && [ "$force" -eq 1 ]; then
-    backup="${config_path}.bak.$(date +%Y%m%d%H%M%S)"
-    cp -p "$config_path" "$backup"
-    printf 'Backed up existing config to %s\n' "$backup"
 fi
 
 if [ -n "$key_source" ] && [ "$key_source" != "$target_key" ]; then
     if [ -e "$target_key" ] && [ "$force" -eq 0 ]; then
         fail "key already exists: $target_key (use --force to replace it)"
     fi
-    install -m 600 "$key_source" "$target_key"
-elif [ -f "$target_key" ]; then
-    chmod 600 "$target_key"
-else
+elif [[ ! -f "$target_key" ]]; then
     fail "private key not found: $target_key"
+fi
+
+if [ -e "$config_path" ] && [ "$force" -eq 1 ]; then
+    backup="$(mktemp "${config_path}.bak.$(date +%Y%m%d%H%M%S).XXXXXX")"
+    cp -p "$config_path" "$backup"
+    printf 'Backed up existing config to %s\n' "$backup"
+fi
+
+if [[ -n "$key_source" ]] && [[ "$key_source" != "$target_key" ]]; then
+    install -m 600 "$key_source" "$target_key"
+else
+    chmod 600 "$target_key"
 fi
 
 if [ "$binary" = "$prefix/gh-app" ]; then
@@ -237,8 +274,11 @@ else
 fi
 ln -sf "$prefix/gh-app" "$prefix/git-credential-gh-app"
 
+tmp_config="$(mktemp "${config_dir}/.config.json.XXXXXX")"
+trap 'rm -f "${tmp_config:-}"' EXIT
+
 if [ -n "$installation_id" ]; then
-    cat > "$config_path" <<EOF
+    cat > "$tmp_config" <<EOF
 {
   "appId": $app_id,
   "installationId": $installation_id,
@@ -248,7 +288,7 @@ if [ -n "$installation_id" ]; then
 }
 EOF
 else
-    cat > "$config_path" <<EOF
+    cat > "$tmp_config" <<EOF
 {
   "appId": $app_id,
   "organization": "$organization",
@@ -258,14 +298,17 @@ else
 }
 EOF
 fi
-chmod 600 "$config_path"
+chmod 600 "$tmp_config"
+mv -f "$tmp_config" "$config_path"
+tmp_config=""
 
 if [ "$global_helper" -eq 1 ]; then
     command -v git >/dev/null 2>&1 || fail "git not found in PATH"
-    git config --global --unset-all credential.helper || true
-    git config --global --add credential.helper ''
-    git config --global --add credential.helper gh-app
-    printf 'Configured global credential.helper=gh-app (GCM/global helpers reset).\n'
+    credential_key="credential.https://${domain}.helper"
+    git config --global --unset-all "$credential_key" || true
+    git config --global --add "$credential_key" ''
+    git config --global --add "$credential_key" gh-app
+    printf 'Configured global %s=gh-app (other hosts preserved).\n' "$credential_key"
 fi
 
 if [ -n "$repo" ]; then

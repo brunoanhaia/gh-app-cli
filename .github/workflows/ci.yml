@@ -10,8 +10,12 @@ permissions: {}
 
 jobs:
   build-test:
-    name: Build + tests (.NET 10)
-    runs-on: ubuntu-latest
+    name: Build + tests (.NET 10, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
@@ -29,7 +33,17 @@ jobs:
 
       # git credential-cache (used by GitCredentialCacheTests) refuses sockets in /tmp (1777);
       # TMPDIR pointing to a runner-owned 0700 dir fixes it without touching the tests.
-      - name: Tests
+      - name: Tests (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/tmp" && chmod 700 "$RUNNER_TEMP/tmp"
           TMPDIR="$RUNNER_TEMP/tmp" dotnet test --solution GhApp.slnx -c Release
+
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: dotnet test --solution GhApp.slnx -c Release
+
+      - name: Pack dotnet tool
+        if: runner.os == 'Linux'
+        run: dotnet pack src/GhApp/GhApp.csproj -c Release -o nupkg

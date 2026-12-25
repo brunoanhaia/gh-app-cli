@@ -1,5 +1,6 @@
 using GhApp.Credential;
 using GhApp.Git;
+using GhApp.Support;
 
 namespace GhApp.Tests;
 
@@ -31,6 +32,13 @@ public sealed class GitCredentialCacheTests
             Assert.Equal(expires.ToUnixTimeSeconds(), value.ExpiresAt.Value.ToUnixTimeSeconds());
             Assert.Null(await cache.GetAsync("github.com", "gh-app/123/999", cancellationToken));
         }
+        catch (GhAppException ex)
+            when (ex.Message.Contains("no unix socket support", StringComparison.OrdinalIgnoreCase))
+        {
+            Assert.Skip(
+                "git credential-cache is unavailable in this environment (no unix socket support)."
+            );
+        }
         finally
         {
             await new GitRunner().RunAsync(
@@ -52,5 +60,36 @@ public sealed class GitCredentialCacheTests
         Assert.Equal("ghs_test", value.Token);
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_900_000_000), value.ExpiresAt);
         Assert.Null(GitCredentialCache.ParseGet("username=x-access-token\n"));
+    }
+
+    [Fact]
+    public void IgnoresOverflowExpiry()
+    {
+        var value = GitCredentialCache.ParseGet(
+            "password=ghs_test\npassword_expiry_utc=999999999999999999\n"
+        );
+        Assert.NotNull(value);
+        Assert.Equal("ghs_test", value.Token);
+        Assert.Null(value.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task RejectsNewlineInFields()
+    {
+        var cache = new GitCredentialCache();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await Assert.ThrowsAsync<GhAppException>(() =>
+            cache.GetAsync("github.com\npath=evil", "gh-app/1/2", cancellationToken)
+        );
+        await Assert.ThrowsAsync<GhAppException>(() =>
+            cache.StoreAsync(
+                "github.com",
+                "gh-app/1/2",
+                "x-access-token",
+                "ghs_test\nusername=evil",
+                DateTimeOffset.UtcNow.AddHours(1),
+                cancellationToken
+            )
+        );
     }
 }

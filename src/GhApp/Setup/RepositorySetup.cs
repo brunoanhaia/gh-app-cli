@@ -36,8 +36,9 @@ internal sealed class RepositorySetup : IRepositorySetup
         await _git.SetConfigAsync(repository, "user.name", identity.Login, cancellationToken);
         await _git.SetConfigAsync(repository, "user.email", identity.Email, cancellationToken);
 
-        await _git.ReplaceAllConfigAsync(repository, "credential.helper", "", cancellationToken);
         var credentialKey = $"credential.https://{domain}.helper";
+        // Reset inherited generic and URL-specific helpers for this domain only,
+        // leaving other hosts configured in the repository or globally intact.
         await _git.ReplaceAllConfigAsync(repository, credentialKey, "", cancellationToken);
         await _git.AddConfigAsync(repository, credentialKey, helper, cancellationToken);
     }

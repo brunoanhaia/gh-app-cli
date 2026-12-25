@@ -32,6 +32,11 @@ internal static class CredentialProtocol
             line = line.TrimEnd('\r');
             if (line.Length == 0)
             {
+                if (request.Count > 0)
+                {
+                    // A blank line terminates a Git credential protocol message.
+                    break;
+                }
                 continue;
             }
             var separator = line.IndexOf('=');
@@ -62,40 +67,71 @@ internal static class CredentialProtocol
         }
 
         var host = Get(request, "host");
-        if (host.Length == 0)
+        var rawUrl = Get(request, "url");
+        string? urlHost = null;
+        if (rawUrl.Length > 0)
         {
-            var rawUrl = Get(request, "url");
-            if (rawUrl.Length > 0)
+            if (!TryExtractHttpsHost(rawUrl, out var parsedHost))
             {
-                if (
-                    !Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed)
-                    || !string.Equals(parsed.Scheme, "https", StringComparison.OrdinalIgnoreCase)
-                )
-                {
-                    return false;
-                }
-                host = parsed.IsDefaultPort ? parsed.Host : $"{parsed.Host}:{parsed.Port}";
+                return false;
             }
-        }
-        if (host.Length == 0)
-        {
-            return true;
+            urlHost = parsedHost;
         }
 
+        if (host.Length == 0 && urlHost is null)
+        {
+            // Fail closed when the request does not identify a target host.
+            return false;
+        }
+
+        if (host.Length == 0)
+        {
+            host = urlHost!;
+        }
+        else if (urlHost is not null && !HostsMatch(host, urlHost))
+        {
+            return false;
+        }
+
+        return HostMatchesDomain(host, domain);
+    }
+
+    private static bool TryExtractHttpsHost(string rawUrl, out string host)
+    {
+        host = "";
+        if (
+            !Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed)
+            || !string.Equals(parsed.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(parsed.Host)
+            || !string.IsNullOrEmpty(parsed.UserInfo)
+        )
+        {
+            return false;
+        }
+
+        host = parsed.IsDefaultPort ? parsed.Host : $"{parsed.Host}:{parsed.Port}";
+        return true;
+    }
+
+    private static bool HostsMatch(string left, string right)
+    {
+        if (!TryNormalizeHost(left, out var leftUri) || !TryNormalizeHost(right, out var rightUri))
+        {
+            return false;
+        }
+
+        return string.Equals(leftUri.Host, rightUri.Host, StringComparison.OrdinalIgnoreCase)
+            && leftUri.Port == rightUri.Port;
+    }
+
+    private static bool HostMatchesDomain(string host, string domain)
+    {
         host = host.ToLowerInvariant();
         if (host == domain)
         {
             return true;
         }
-        if (host.IndexOfAny(InvalidHostChars) >= 0)
-        {
-            return false;
-        }
-
-        if (
-            !Uri.TryCreate("https://" + host, UriKind.Absolute, out var hostUri)
-            || string.IsNullOrWhiteSpace(hostUri.Host)
-        )
+        if (!TryNormalizeHost(host, out var hostUri))
         {
             return false;
         }
@@ -109,6 +145,22 @@ internal static class CredentialProtocol
         // A domain without a port (github.com) may only receive a token on port 443.
         return string.Equals(hostUri.Host, domain, StringComparison.OrdinalIgnoreCase)
             && hostUri.Port == 443;
+    }
+
+    private static bool TryNormalizeHost(string host, out Uri uri)
+    {
+        uri = null!;
+        if (host.IndexOfAny(InvalidHostChars) >= 0)
+        {
+            return false;
+        }
+
+        return Uri.TryCreate("https://" + host, UriKind.Absolute, out uri!)
+            && !string.IsNullOrWhiteSpace(uri.Host)
+            && string.IsNullOrEmpty(uri.UserInfo)
+            && uri.AbsolutePath == "/"
+            && string.IsNullOrEmpty(uri.Query)
+            && string.IsNullOrEmpty(uri.Fragment);
     }
 
     public static void WriteGet(

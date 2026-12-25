@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 dotnet_exe="${DOTNET:-dotnet}"
-version="${VERSION:-1.0.0}"
+version="${VERSION:-$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/GhApp/GhApp.csproj | head -n 1)}"
+version="${version:-1.0.0}"
 
 export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_NOLOGO=1

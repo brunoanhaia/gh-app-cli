@@ -6,6 +6,10 @@ using GhApp.GitHub;
 
 namespace GhApp.Tests;
 
+[CollectionDefinition("EnvironmentVariableTests", DisableParallelization = true)]
+public sealed class EnvironmentVariableCollection { }
+
+[Collection("EnvironmentVariableTests")]
 public sealed class CommandDispatcherTests
 {
     [Fact]
@@ -317,34 +321,35 @@ public sealed class CommandDispatcherTests
 
             var code = await dispatcher.RunAsync(["setup", "-config", configPath, repository]);
             Assert.Equal(0, code);
-            Assert.Contains("Repository configured", output.ToString());
+            var text = output.ToString();
+            Assert.Contains("Repository configured", text);
+            Assert.Contains("--format=\"%an <%ae>%n%cn <%ce>\"", text);
+            Assert.DoesNotContain("%\"", text);
 
             var git = new GitRunner();
             var cancellationToken = TestContext.Current.CancellationToken;
             Assert.Equal(
-                "orih-agent[bot]",
-                (await git.GetAllConfigAsync(repository, "user.name", cancellationToken))[0]
+                ["orih-agent[bot]"],
+                await git.GetAllConfigAsync(repository, "user.name", cancellationToken)
             );
             Assert.Equal(
-                "347995100+orih-agent[bot]@users.noreply.github.com",
-                (await git.GetAllConfigAsync(repository, "user.email", cancellationToken))[0]
+                ["347995100+orih-agent[bot]@users.noreply.github.com"],
+                await git.GetAllConfigAsync(repository, "user.email", cancellationToken)
             );
             var general = await git.GetAllConfigAsync(
                 repository,
                 "credential.helper",
                 cancellationToken
             );
-            Assert.Equal("", general[0]);
+            Assert.Empty(general);
             var github = await git.GetAllConfigAsync(
                 repository,
                 "credential.https://github.com.helper",
                 cancellationToken
             );
+            Assert.Equal(2, github.Count);
             Assert.Equal("", github[0]);
-            Assert.Contains(
-                github,
-                value => value.StartsWith("!gh-app -appId", StringComparison.Ordinal)
-            );
+            Assert.StartsWith("!gh-app -appId", github[1], StringComparison.Ordinal);
         }
         finally
         {
@@ -531,6 +536,213 @@ public sealed class CommandDispatcherTests
         Assert.Equal(0, await dispatcher.RunAsync(["version"]));
         Assert.Equal(1, await dispatcher.RunAsync([]));
         Assert.Equal(0, await dispatcher.RunAsync(["help"]));
+    }
+
+    [Fact]
+    public async Task GenerateOutputPreservesExistingFileOnWriteFailure()
+    {
+        var workspace = NewWorkspace(out var configPath);
+        UnixFileMode? originalDirectoryMode = null;
+        try
+        {
+            var targetPath = Path.Combine(workspace, "existing.gitconfig");
+            File.WriteAllText(targetPath, "original-content");
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(targetPath, FileAttributes.ReadOnly);
+            }
+            else
+            {
+                // rename(2) requires write permission on the directory, not the target file.
+                originalDirectoryMode = File.GetUnixFileMode(workspace);
+                File.SetUnixFileMode(workspace, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+            try
+            {
+                var factory = new FakeGitHubAppClientFactory();
+                var dispatcher = TestFiles.CreateDispatcher(
+                    new StringWriter(),
+                    new StringWriter(),
+                    new StringReader(""),
+                    inputRedirected: false,
+                    factory
+                );
+
+                var code = await dispatcher.RunAsync([
+                    "generate",
+                    "-config",
+                    configPath,
+                    "-output",
+                    targetPath,
+                ]);
+                Assert.Equal(1, code);
+                Assert.Equal("original-content", File.ReadAllText(targetPath));
+            }
+            finally
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    File.SetAttributes(targetPath, FileAttributes.Normal);
+                }
+                else if (originalDirectoryMode is { } mode)
+                {
+                    File.SetUnixFileMode(workspace, mode);
+                }
+            }
+        }
+        finally
+        {
+            Directory.Delete(workspace, true);
+        }
+    }
+
+    [Fact]
+    public async Task GenerateOutputPreservesAndHardensUnixPermissions()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("POSIX file modes are Unix-only.");
+            return;
+        }
+
+        var workspace = NewWorkspace(out var configPath);
+        try
+        {
+            var newPath = Path.Combine(workspace, "new.gitconfig");
+            var existingPath = Path.Combine(workspace, "existing.gitconfig");
+            File.WriteAllText(existingPath, "original");
+            File.SetUnixFileMode(existingPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+            var dispatcher = TestFiles.CreateDispatcher(
+                new StringWriter(),
+                new StringWriter(),
+                new StringReader(""),
+                inputRedirected: false,
+                new FakeGitHubAppClientFactory()
+            );
+
+            Assert.Equal(
+                0,
+                await dispatcher.RunAsync(["generate", "-config", configPath, "-output", newPath])
+            );
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(newPath)
+            );
+
+            Assert.Equal(
+                0,
+                await dispatcher.RunAsync([
+                    "generate",
+                    "-config",
+                    configPath,
+                    "-output",
+                    existingPath,
+                ])
+            );
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(existingPath)
+            );
+        }
+        finally
+        {
+            Directory.Delete(workspace, true);
+        }
+    }
+
+    [Fact]
+    public async Task FlagsWithoutCommandFailWhenNotPiped()
+    {
+        var error = new StringWriter();
+        var dispatcher = TestFiles.CreateDispatcher(
+            new StringWriter(),
+            error,
+            new StringReader(""),
+            inputRedirected: false,
+            new FakeGitHubAppClientFactory()
+        );
+        var code = await dispatcher.RunAsync(["-config", "missing.json"]);
+        Assert.Equal(1, code);
+        Assert.Contains("usage:", error.ToString());
+    }
+
+    [Fact]
+    public async Task FlagsBeforeGhExplainEnvVar()
+    {
+        var error = new StringWriter();
+        var dispatcher = TestFiles.CreateDispatcher(
+            new StringWriter(),
+            error,
+            new StringReader(""),
+            inputRedirected: false,
+            new FakeGitHubAppClientFactory()
+        );
+        var code = await dispatcher.RunAsync(["-config", "missing.json", "gh", "repo", "view"]);
+        Assert.Equal(1, code);
+        Assert.Contains("GH_APP_CONFIG", error.ToString());
+    }
+
+    [Fact]
+    public async Task CredentialRejectsGenerateOnlyFlagsOnGet()
+    {
+        var error = new StringWriter();
+        var dispatcher = TestFiles.CreateDispatcher(
+            new StringWriter(),
+            error,
+            new StringReader(""),
+            inputRedirected: false,
+            new FakeGitHubAppClientFactory()
+        );
+        var code = await dispatcher.RunAsync(["credential", "get", "-output", "out.gitconfig"]);
+        Assert.Equal(1, code);
+        Assert.Contains("-output", error.ToString());
+    }
+
+    [Fact]
+    public async Task GhOrgCacheHitSkipsInstallationLookup()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), $"gh-app-cs-org-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workspace);
+        var previousConfig = Environment.GetEnvironmentVariable("GH_APP_CONFIG");
+        try
+        {
+            var keyPath = TestKeys.WriteKeyFile(workspace);
+            var configPath = TestFiles.WriteConfig(
+                workspace,
+                keyPath,
+                installationId: null,
+                organization: "Acme"
+            );
+            Environment.SetEnvironmentVariable("GH_APP_CONFIG", configPath);
+
+            var factory = new FakeGitHubAppClientFactory();
+            var cache = new FakeGitCredentialCache
+            {
+                Value = new CachedCredential("ghs_org_cached", DateTimeOffset.UtcNow.AddHours(1)),
+            };
+            var gh = new FakeGhCliRunner();
+            var dispatcher = TestFiles.CreateDispatcher(
+                new StringWriter(),
+                new StringWriter(),
+                new StringReader(""),
+                inputRedirected: false,
+                factory,
+                credentialCache: cache,
+                ghCli: gh
+            );
+
+            var code = await dispatcher.RunAsync(["gh", "api", "rate_limit"]);
+            Assert.Equal(0, code);
+            Assert.Equal("gh-app/123/org/acme", cache.LastKey);
+            Assert.Equal("ghs_org_cached", gh.LastToken);
+            Assert.Null(factory.LastSettings);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("GH_APP_CONFIG", previousConfig);
+            Directory.Delete(workspace, true);
+        }
     }
 
     private static string NewWorkspace(out string configPath)
