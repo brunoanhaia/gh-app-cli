@@ -542,11 +542,21 @@ public sealed class CommandDispatcherTests
     public async Task GenerateOutputPreservesExistingFileOnWriteFailure()
     {
         var workspace = NewWorkspace(out var configPath);
+        UnixFileMode? originalDirectoryMode = null;
         try
         {
             var targetPath = Path.Combine(workspace, "existing.gitconfig");
             File.WriteAllText(targetPath, "original-content");
-            File.SetAttributes(targetPath, FileAttributes.ReadOnly);
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(targetPath, FileAttributes.ReadOnly);
+            }
+            else
+            {
+                // rename(2) requires write permission on the directory, not the target file.
+                originalDirectoryMode = File.GetUnixFileMode(workspace);
+                File.SetUnixFileMode(workspace, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
             try
             {
                 var factory = new FakeGitHubAppClientFactory();
@@ -565,15 +575,75 @@ public sealed class CommandDispatcherTests
                     "-output",
                     targetPath,
                 ]);
-                if (code == 1)
-                {
-                    Assert.Equal("original-content", File.ReadAllText(targetPath));
-                }
+                Assert.Equal(1, code);
+                Assert.Equal("original-content", File.ReadAllText(targetPath));
             }
             finally
             {
-                File.SetAttributes(targetPath, FileAttributes.Normal);
+                if (OperatingSystem.IsWindows())
+                {
+                    File.SetAttributes(targetPath, FileAttributes.Normal);
+                }
+                else if (originalDirectoryMode is { } mode)
+                {
+                    File.SetUnixFileMode(workspace, mode);
+                }
             }
+        }
+        finally
+        {
+            Directory.Delete(workspace, true);
+        }
+    }
+
+    [Fact]
+    public async Task GenerateOutputPreservesAndHardensUnixPermissions()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("POSIX file modes are Unix-only.");
+            return;
+        }
+
+        var workspace = NewWorkspace(out var configPath);
+        try
+        {
+            var newPath = Path.Combine(workspace, "new.gitconfig");
+            var existingPath = Path.Combine(workspace, "existing.gitconfig");
+            File.WriteAllText(existingPath, "original");
+            File.SetUnixFileMode(existingPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+            var dispatcher = TestFiles.CreateDispatcher(
+                new StringWriter(),
+                new StringWriter(),
+                new StringReader(""),
+                inputRedirected: false,
+                new FakeGitHubAppClientFactory()
+            );
+
+            Assert.Equal(
+                0,
+                await dispatcher.RunAsync(["generate", "-config", configPath, "-output", newPath])
+            );
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(newPath)
+            );
+
+            Assert.Equal(
+                0,
+                await dispatcher.RunAsync([
+                    "generate",
+                    "-config",
+                    configPath,
+                    "-output",
+                    existingPath,
+                ])
+            );
+            Assert.Equal(
+                UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                File.GetUnixFileMode(existingPath)
+            );
         }
         finally
         {

@@ -132,7 +132,7 @@ Features of the C#/.NET 10 `gh-app` implementation.
 
 - .NET 10, `net10.0`, nullable enabled, and warnings as errors across both
   projects via `Directory.Build.props`.
-- xUnit v3 with MTP (`xunit.v3.mtp-v2` 4.0.2) and 116 tests.
+- xUnit v3 with MTP (`xunit.v3.mtp-v2` 4.0.2) and 117 tests.
 - `global.json` enables Microsoft.Testing.Platform for `dotnet test`.
 - CSharpier 1.3.0 as a local tool.
 - `build.ps1`/`build.sh` read default `<Version>` from `src/GhApp/GhApp.csproj`,

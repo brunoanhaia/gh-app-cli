@@ -439,6 +439,13 @@ internal sealed class CommandDispatcher
         {
             Directory.CreateDirectory(directory);
             File.WriteAllText(tempPath, content, Utf8NoBom);
+            if (!OperatingSystem.IsWindows())
+            {
+                var mode = File.Exists(path)
+                    ? File.GetUnixFileMode(path)
+                    : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                File.SetUnixFileMode(tempPath, mode);
+            }
             File.Move(tempPath, path, overwrite: true);
         }
         catch (Exception ex)

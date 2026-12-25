@@ -92,22 +92,25 @@ validate_id() {
         ''|*[!0-9]*|0[0-9]*)
             fail "$label must be a positive integer without leading zeros"
             ;;
+        *) ;;
     esac
-    [ "$value" != "0" ] || fail "$label must be greater than zero"
+    [[ "$value" != "0" ]] || fail "$label must be greater than zero"
 }
 
 normalize_and_validate_domain() {
-    local raw="$1"
-    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
+    local input="$1"
+    local raw
+    raw="$(printf '%s' "$input" | tr '[:upper:]' '[:lower:]')"
     raw="${raw#https://}"
     raw="${raw#http://}"
     raw="${raw%/}"
     raw="${raw%:443}"
-    [ -n "$raw" ] || fail "domain cannot be empty"
+    [[ -n "$raw" ]] || fail "domain cannot be empty"
     case "$raw" in
         *[[:space:]]*|*'/'*|*'\\'*|*'?'*|*'#'*|*'@'*|*','*|*';'*)
-            fail "invalid domain: $1"
+            fail "invalid domain: $input"
             ;;
+        *) ;;
     esac
     printf '%s' "$raw"
 }
@@ -186,7 +189,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-if [ -z "$binary" ]; then
+if [[ -z "$binary" ]]; then
     case "$(uname -m)" in
         x86_64|amd64) binary="${script_dir}/bin/gh-app-linux-amd64" ;;
         aarch64|arm64) binary="${script_dir}/bin/gh-app-linux-arm64" ;;
@@ -248,10 +251,7 @@ if [ -n "$key_source" ] && [ "$key_source" != "$target_key" ]; then
     if [ -e "$target_key" ] && [ "$force" -eq 0 ]; then
         fail "key already exists: $target_key (use --force to replace it)"
     fi
-    install -m 600 "$key_source" "$target_key"
-elif [ -f "$target_key" ]; then
-    chmod 600 "$target_key"
-else
+elif [ ! -f "$target_key" ]; then
     fail "private key not found: $target_key"
 fi
 
@@ -261,6 +261,12 @@ if [ -e "$config_path" ] && [ "$force" -eq 1 ]; then
     printf 'Backed up existing config to %s\n' "$backup"
 fi
 
+if [ -n "$key_source" ] && [ "$key_source" != "$target_key" ]; then
+    install -m 600 "$key_source" "$target_key"
+else
+    chmod 600 "$target_key"
+fi
+
 if [ "$binary" = "$prefix/gh-app" ]; then
     chmod 755 "$binary"
 else
@@ -268,8 +274,11 @@ else
 fi
 ln -sf "$prefix/gh-app" "$prefix/git-credential-gh-app"
 
+tmp_config="$(mktemp "${config_dir}/.config.json.XXXXXX")"
+trap 'rm -f "${tmp_config:-}"' EXIT
+
 if [ -n "$installation_id" ]; then
-    cat > "$config_path" <<EOF
+    cat > "$tmp_config" <<EOF
 {
   "appId": $app_id,
   "installationId": $installation_id,
@@ -279,7 +288,7 @@ if [ -n "$installation_id" ]; then
 }
 EOF
 else
-    cat > "$config_path" <<EOF
+    cat > "$tmp_config" <<EOF
 {
   "appId": $app_id,
   "organization": "$organization",
@@ -289,7 +298,9 @@ else
 }
 EOF
 fi
-chmod 600 "$config_path"
+chmod 600 "$tmp_config"
+mv -f "$tmp_config" "$config_path"
+tmp_config=""
 
 if [ "$global_helper" -eq 1 ]; then
     command -v git >/dev/null 2>&1 || fail "git not found in PATH"
