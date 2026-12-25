@@ -10,7 +10,11 @@ internal static class AtomicFile
     {
         WriteWithTempFile(
             path,
-            tempPath => File.WriteAllText(tempPath, content, Utf8NoBom),
+            stream =>
+            {
+                var bytes = Utf8NoBom.GetBytes(content);
+                stream.Write(bytes);
+            },
             newFileUnixMode,
             preserveExistingMode: true
         );
@@ -24,7 +28,11 @@ internal static class AtomicFile
     {
         WriteWithTempFile(
             destinationPath,
-            tempPath => File.Copy(sourcePath, tempPath, overwrite: true),
+            stream =>
+            {
+                using var source = File.OpenRead(sourcePath);
+                source.CopyTo(stream);
+            },
             unixMode,
             preserveExistingMode: unixMode is null
         );
@@ -32,7 +40,7 @@ internal static class AtomicFile
 
     private static void WriteWithTempFile(
         string path,
-        Action<string> populateTempFile,
+        Action<FileStream> writeContent,
         UnixFileMode? fallbackUnixMode,
         bool preserveExistingMode
     )
@@ -46,8 +54,12 @@ internal static class AtomicFile
         try
         {
             Directory.CreateDirectory(directory);
-            populateTempFile(tempPath);
-            ApplyUnixMode(path, tempPath, fallbackUnixMode, preserveExistingMode);
+            var options = CreateTempStreamOptions(path, fallbackUnixMode, preserveExistingMode);
+            using (var stream = new FileStream(tempPath, options))
+            {
+                writeContent(stream);
+                stream.Flush(flushToDisk: true);
+            }
             File.Move(tempPath, path, overwrite: true);
         }
         catch (Exception ex)
@@ -63,22 +75,27 @@ internal static class AtomicFile
         }
     }
 
-    private static void ApplyUnixMode(
+    private static FileStreamOptions CreateTempStreamOptions(
         string targetPath,
-        string tempPath,
         UnixFileMode? fallbackUnixMode,
         bool preserveExistingMode
     )
     {
-        if (OperatingSystem.IsWindows())
+        var options = new FileStreamOptions
         {
-            return;
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+        };
+        if (!OperatingSystem.IsWindows())
+        {
+            // Apply the target mode at file-creation time so secrets are never world-readable.
+            options.UnixCreateMode =
+                preserveExistingMode && File.Exists(targetPath)
+                    ? File.GetUnixFileMode(targetPath)
+                    : fallbackUnixMode ?? (UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
-        var mode =
-            preserveExistingMode && File.Exists(targetPath)
-                ? File.GetUnixFileMode(targetPath)
-                : fallbackUnixMode ?? (UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.SetUnixFileMode(tempPath, mode);
+        return options;
     }
 
     private static void TryDelete(string path)

@@ -64,7 +64,7 @@ Recommended paths:
 Keep the binary at a stable path. `setup` writes its absolute path into the
 credential helper. If you move the binary or key, run `setup` again.
 
-#### 1. Install and configure
+#### 1. Install and configure on Windows
 
 Preferred when installed via `dotnet tool install -g gh-app`:
 
@@ -250,7 +250,7 @@ Recommended paths:
 Keep the binary at a stable path. `setup` writes its absolute path into the
 credential helper. If you move the binary or key, run `setup` again.
 
-#### 1. Install and configure
+#### 1. Install and configure on Linux
 
 Preferred when installed via `dotnet tool install -g gh-app`:
 
@@ -1139,7 +1139,7 @@ dotnet test --solution GhApp.slnx -c Release
 `global.json` selects the **Microsoft.Testing.Platform (MTP)** runner for .NET
 10 `dotnet test`.
 
-- 127 xUnit v3 tests, covering config, JWT, fake API, credential, gitconfig,
+- 128 xUnit v3 tests, covering config, JWT, fake API, credential, gitconfig,
   remote URL, parser, `gh` environment/cache orchestration, `init`/`install`
   workflows, and setup with a temporary repository (3 Unix-only tests are
   skipped on Windows).

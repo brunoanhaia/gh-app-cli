@@ -59,7 +59,7 @@ internal static class HelperCommand
         return "'" + value.Replace("'", "'\\''") + "'";
     }
 
-    private static string QuotePath(string value)
+    internal static string QuotePath(string value)
     {
         return ShellQuote(value.Replace('\\', '/'));
     }

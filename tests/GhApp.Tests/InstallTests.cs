@@ -1,8 +1,4 @@
 using System.Text.Json;
-using GhApp.Cli;
-using GhApp.Git;
-using GhApp.Install;
-using GhApp.Support;
 
 namespace GhApp.Tests;
 
@@ -11,10 +7,10 @@ public sealed class InstallTests
     [Fact]
     public async Task InstallsBinaryKeyAndConfigNonInteractively()
     {
-        var root = NewTempDir();
+        var root = InstallTestSupport.NewTempDir();
         try
         {
-            var sourceBinary = CreateFakeBinary(root);
+            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
@@ -82,10 +78,10 @@ public sealed class InstallTests
     [Fact]
     public async Task InstallsWithOrganizationAndInteractivePrompts()
     {
-        var root = NewTempDir();
+        var root = InstallTestSupport.NewTempDir();
         try
         {
-            var sourceBinary = CreateFakeBinary(root);
+            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
@@ -128,10 +124,10 @@ public sealed class InstallTests
     [Fact]
     public async Task RefusesOverwriteWithoutForceAndBacksUpWithForce()
     {
-        var root = NewTempDir();
+        var root = InstallTestSupport.NewTempDir();
         try
         {
-            var sourceBinary = CreateFakeBinary(root);
+            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
@@ -208,7 +204,7 @@ public sealed class InstallTests
     [Fact]
     public async Task InPlaceInstallAndVerifyAndRepoSetupWork()
     {
-        var root = NewTempDir();
+        var root = InstallTestSupport.NewTempDir();
         try
         {
             var prefixDir = Path.Combine(root, "bin");
@@ -262,413 +258,5 @@ public sealed class InstallTests
         {
             Directory.Delete(root, true);
         }
-    }
-
-    [Fact]
-    public async Task InitSkipsBinaryCopyAndRemindsToRemoveSourceKey()
-    {
-        var root = NewTempDir();
-        try
-        {
-            var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "downloads"));
-            var configDir = Path.Combine(root, "config");
-            var output = new StringWriter();
-            var dispatcher = TestFiles.CreateDispatcher(
-                output,
-                new StringWriter(),
-                new StringReader(""),
-                inputRedirected: true,
-                new FakeGitHubAppClientFactory()
-            );
-
-            var code = await dispatcher.RunAsync([
-                "init",
-                "--config-dir",
-                configDir,
-                "--app-id",
-                "11",
-                "--installation-id",
-                "22",
-                "--key",
-                keySource,
-            ]);
-
-            Assert.Equal(0, code);
-            Assert.True(File.Exists(Path.Combine(configDir, "config.json")));
-            Assert.True(File.Exists(Path.Combine(configDir, "private-key.pem")));
-            var text = output.ToString();
-            Assert.Contains("Configured:", text);
-            Assert.DoesNotContain("binary:", text);
-            Assert.Contains("consider removing the original", text);
-            Assert.Contains(keySource, text);
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    [Fact]
-    public async Task NoCopyKeyReferencesOriginalPathDirectly()
-    {
-        var root = NewTempDir();
-        try
-        {
-            var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "keys"));
-            var configDir = Path.Combine(root, "config");
-            var output = new StringWriter();
-            var dispatcher = TestFiles.CreateDispatcher(
-                output,
-                new StringWriter(),
-                new StringReader(""),
-                inputRedirected: true,
-                new FakeGitHubAppClientFactory()
-            );
-
-            var code = await dispatcher.RunAsync([
-                "init",
-                "--config-dir",
-                configDir,
-                "--app-id",
-                "11",
-                "--installation-id",
-                "22",
-                "--key",
-                keySource,
-                "--no-copy-key",
-            ]);
-
-            Assert.Equal(0, code);
-            Assert.False(File.Exists(Path.Combine(configDir, "private-key.pem")));
-            using var json = JsonDocument.Parse(
-                File.ReadAllText(Path.Combine(configDir, "config.json"))
-            );
-            Assert.Equal(keySource, json.RootElement.GetProperty("privateKeyPath").GetString());
-            Assert.DoesNotContain("consider removing the original", output.ToString());
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    [Fact]
-    public async Task GlobalHelperConfiguresDomainScopedKeyOnly()
-    {
-        var root = NewTempDir();
-        try
-        {
-            var sourceBinary = CreateFakeBinary(root);
-            var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
-            var prefixDir = Path.Combine(root, "bin");
-            var configDir = Path.Combine(root, "config");
-            var fakeGit = new RecordingGitRunner();
-            var console = new ConsoleContext(
-                new StringWriter(),
-                new StringWriter(),
-                new StringReader(""),
-                true
-            );
-            var service = new GhApp.Services.GhAppService(
-                new FakeGitHubAppClientFactory(),
-                new GhApp.Setup.RepositorySetup(fakeGit),
-                new FakeExecutableResolver()
-            );
-            var installer = new AppInstaller(console, fakeGit, service);
-
-            var result = await installer.InstallAsync(
-                new InstallOptions(
-                    BinaryPath: sourceBinary,
-                    PrefixDir: prefixDir,
-                    ConfigDir: configDir,
-                    AppId: "55",
-                    InstallationId: "66",
-                    KeySourcePath: keySource,
-                    Domain: "ghe.example.com",
-                    GlobalHelper: true
-                ),
-                TestContext.Current.CancellationToken
-            );
-
-            Assert.Equal("credential.https://ghe.example.com.helper", result.GlobalCredentialKey);
-            var expectedHelper = OperatingSystem.IsWindows()
-                ? "!"
-                    + GhApp.Helper.HelperCommand.ShellQuote(
-                        Path.Combine(prefixDir, "gh-app.exe").Replace('\\', '/')
-                    )
-                : "gh-app";
-            Assert.Equal(expectedHelper, result.GlobalCredentialHelper);
-            Assert.Contains(
-                fakeGit.Calls,
-                c =>
-                    c.SequenceEqual([
-                        "config",
-                        "--global",
-                        "--unset-all",
-                        "credential.https://ghe.example.com.helper",
-                    ])
-            );
-            Assert.Contains(
-                fakeGit.Calls,
-                c =>
-                    c.SequenceEqual([
-                        "config",
-                        "--global",
-                        "--add",
-                        "credential.https://ghe.example.com.helper",
-                        "",
-                    ])
-            );
-            Assert.Contains(
-                fakeGit.Calls,
-                c =>
-                    c.SequenceEqual([
-                        "config",
-                        "--global",
-                        "--add",
-                        "credential.https://ghe.example.com.helper",
-                        expectedHelper,
-                    ])
-            );
-            Assert.DoesNotContain(fakeGit.Calls, c => c.Contains("credential.helper"));
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    [Fact]
-    public void ResolveGlobalHelperValueHandlesInitAndPlatforms()
-    {
-        Assert.Equal(
-            "gh-app",
-            AppInstaller.ResolveGlobalHelperValue(
-                "/bin/gh-app",
-                "/bin/git-credential-gh-app",
-                copyBinary: true
-            )
-        );
-        Assert.Equal(
-            "!'C:/my bin/gh-app.exe'",
-            AppInstaller.ResolveGlobalHelperValue(
-                @"C:\my bin\gh-app.exe",
-                aliasPath: null,
-                copyBinary: true
-            )
-        );
-        Assert.Equal(
-            "!gh-app",
-            AppInstaller.ResolveGlobalHelperValue(
-                targetBinary: null,
-                aliasPath: null,
-                copyBinary: false
-            )
-        );
-    }
-
-    [Fact]
-    public async Task RejectsInvalidIdsAndMissingKey()
-    {
-        var root = NewTempDir();
-        try
-        {
-            var sourceBinary = CreateFakeBinary(root);
-            var prefixDir = Path.Combine(root, "bin");
-            var configDir = Path.Combine(root, "config");
-            var dispatcher = TestFiles.CreateDispatcher(
-                new StringWriter(),
-                new StringWriter(),
-                new StringReader(""),
-                inputRedirected: true,
-                new FakeGitHubAppClientFactory()
-            );
-
-            Assert.Equal(
-                1,
-                await dispatcher.RunAsync([
-                    "install",
-                    "--binary",
-                    sourceBinary,
-                    "--prefix",
-                    prefixDir,
-                    "--config-dir",
-                    configDir,
-                    "--app-id",
-                    "0",
-                    "--installation-id",
-                    "10",
-                ])
-            );
-            Assert.Equal(
-                1,
-                await dispatcher.RunAsync([
-                    "install",
-                    "--binary",
-                    sourceBinary,
-                    "--prefix",
-                    prefixDir,
-                    "--config-dir",
-                    configDir,
-                    "--app-id",
-                    "10",
-                    "--installation-id",
-                    "20",
-                    "--key",
-                    Path.Combine(root, "missing.pem"),
-                ])
-            );
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    [Fact]
-    public async Task UnixPermissionsAndAliasAreConfigured()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            Assert.Skip("POSIX file modes and symlinks are Unix-only.");
-            return;
-        }
-
-        var root = NewTempDir();
-        try
-        {
-            var sourceBinary = CreateFakeBinary(root);
-            var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
-            var prefixDir = Path.Combine(root, "bin");
-            var configDir = Path.Combine(root, "config");
-            var dispatcher = TestFiles.CreateDispatcher(
-                new StringWriter(),
-                new StringWriter(),
-                new StringReader(""),
-                inputRedirected: true,
-                new FakeGitHubAppClientFactory()
-            );
-
-            var code = await dispatcher.RunAsync([
-                "install",
-                "--binary",
-                sourceBinary,
-                "--prefix",
-                prefixDir,
-                "--config-dir",
-                configDir,
-                "--app-id",
-                "12",
-                "--installation-id",
-                "34",
-                "--key",
-                keySource,
-            ]);
-            Assert.Equal(0, code);
-
-            var installedBinary = Path.Combine(prefixDir, "gh-app");
-            var alias = Path.Combine(prefixDir, "git-credential-gh-app");
-            var secretMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            var execMode =
-                UnixFileMode.UserRead
-                | UnixFileMode.UserWrite
-                | UnixFileMode.UserExecute
-                | UnixFileMode.GroupRead
-                | UnixFileMode.GroupExecute
-                | UnixFileMode.OtherRead
-                | UnixFileMode.OtherExecute;
-
-            Assert.Equal(execMode, File.GetUnixFileMode(installedBinary));
-            Assert.Equal(secretMode, File.GetUnixFileMode(Path.Combine(configDir, "config.json")));
-            Assert.Equal(
-                secretMode,
-                File.GetUnixFileMode(Path.Combine(configDir, "private-key.pem"))
-            );
-            Assert.Equal(installedBinary, new FileInfo(alias).LinkTarget);
-        }
-        finally
-        {
-            Directory.Delete(root, true);
-        }
-    }
-
-    private static string CreateFakeBinary(string root)
-    {
-        var path = Path.Combine(
-            root,
-            OperatingSystem.IsWindows() ? "src-gh-app.exe" : "src-gh-app"
-        );
-        File.WriteAllText(path, "fake-binary");
-        return path;
-    }
-
-    private static string NewTempDir()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), $"gh-app-cs-install-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
-
-    private sealed class RecordingGitRunner : IGitRunner
-    {
-        public List<string[]> Calls { get; } = [];
-
-        public Task<GitResult> RunAsync(
-            string? repository,
-            IReadOnlyList<string> args,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Calls.Add(args.ToArray());
-            return Task.FromResult(new GitResult(0, "", ""));
-        }
-
-        public Task<string> RunCheckedAsync(
-            string? repository,
-            IReadOnlyList<string> args,
-            CancellationToken cancellationToken = default
-        )
-        {
-            Calls.Add(args.ToArray());
-            return Task.FromResult("");
-        }
-
-        public Task<string> PrepareRepoAsync(
-            string path,
-            CancellationToken cancellationToken = default
-        ) => Task.FromResult(path);
-
-        public Task<string> GetRemoteUrlAsync(
-            string repository,
-            string name,
-            CancellationToken cancellationToken = default
-        ) => Task.FromResult("");
-
-        public Task SetConfigAsync(
-            string repository,
-            string key,
-            string value,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task ReplaceAllConfigAsync(
-            string repository,
-            string key,
-            string value,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task AddConfigAsync(
-            string repository,
-            string key,
-            string value,
-            CancellationToken cancellationToken = default
-        ) => Task.CompletedTask;
-
-        public Task<IReadOnlyList<string>> GetAllConfigAsync(
-            string repository,
-            string key,
-            CancellationToken cancellationToken = default
-        ) => Task.FromResult<IReadOnlyList<string>>([]);
     }
 }

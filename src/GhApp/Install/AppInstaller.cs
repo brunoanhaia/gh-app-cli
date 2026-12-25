@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GhApp.Cli;
-using GhApp.Config;
 using GhApp.Git;
 using GhApp.GitHub;
 using GhApp.Helper;
@@ -11,47 +10,6 @@ using GhApp.Settings;
 using GhApp.Support;
 
 namespace GhApp.Install;
-
-internal sealed record InstallOptions(
-    string? BinaryPath = null,
-    string? PrefixDir = null,
-    string? ConfigDir = null,
-    string? AppId = null,
-    string? InstallationId = null,
-    string? Organization = null,
-    string? KeySourcePath = null,
-    string? Domain = null,
-    string? Username = null,
-    string? RepoPath = null,
-    bool GlobalHelper = false,
-    bool Verify = false,
-    bool Force = false,
-    bool CopyBinary = true,
-    bool CopyKey = true
-);
-
-internal sealed record InstallResult(
-    string? BinaryPath,
-    string? AliasPath,
-    string ConfigPath,
-    string KeyPath,
-    string? CopiedKeySourcePath,
-    string? BackupConfigPath,
-    string? GlobalCredentialKey,
-    string? GlobalCredentialHelper,
-    SetupResult? Setup,
-    BotIdentity? Identity,
-    bool PrefixInPath,
-    string? PrefixDir
-);
-
-internal interface IAppInstaller
-{
-    Task<InstallResult> InstallAsync(
-        InstallOptions options,
-        CancellationToken cancellationToken = default
-    );
-}
 
 internal sealed class AppInstaller : IAppInstaller
 {
@@ -73,13 +31,13 @@ internal sealed class AppInstaller : IAppInstaller
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private readonly ConsoleContext _console;
+    private readonly InstallInputResolver _inputs;
     private readonly IGitRunner _git;
     private readonly IGhAppService _service;
 
     public AppInstaller(ConsoleContext console, IGitRunner git, IGhAppService service)
     {
-        _console = console;
+        _inputs = new InstallInputResolver(console);
         _git = git;
         _service = service;
     }
@@ -89,20 +47,26 @@ internal sealed class AppInstaller : IAppInstaller
         CancellationToken cancellationToken = default
     )
     {
-        var configDir = ResolveConfigDir(options.ConfigDir);
+        var configDir = InstallInputResolver.ResolveConfigDir(options.ConfigDir);
         var configPath = Path.Combine(configDir, "config.json");
         var defaultKeyPath = Path.Combine(configDir, "private-key.pem");
-        var (prefixDir, targetBinary, sourceBinary) = ResolveBinaryTargets(options);
+        var (prefixDir, targetBinary, sourceBinary) = InstallInputResolver.ResolveBinaryTargets(
+            options
+        );
 
-        var appId = ResolveAppId(options.AppId);
-        var (installationId, organization) = ResolveInstallation(
+        var appId = _inputs.ResolveAppId(options.AppId);
+        var (installationId, organization) = _inputs.ResolveInstallation(
             options.InstallationId,
             options.Organization
         );
-        var keySource = ResolveKeySource(options.KeySourcePath, defaultKeyPath, options.CopyKey);
+        var keySource = _inputs.ResolveKeySource(
+            options.KeySourcePath,
+            defaultKeyPath,
+            options.CopyKey
+        );
         var targetKey = options.CopyKey ? defaultKeyPath : keySource!;
-        var domain = ResolveDomain(options.Domain);
-        var username = ResolveUsername(options.Username);
+        var domain = InstallInputResolver.ResolveDomain(options.Domain);
+        var username = InstallInputResolver.ResolveUsername(options.Username);
 
         ValidateOverwriteGuards(configPath, targetKey, keySource, options.Force, options.CopyKey);
         EnsureDirectories(prefixDir, configDir);
@@ -110,15 +74,16 @@ internal sealed class AppInstaller : IAppInstaller
         var backupPath = BackupConfigIfNeeded(configPath, options.Force);
         var copiedFrom = options.CopyKey ? InstallPrivateKey(keySource, targetKey) : null;
         var aliasPath = InstallBinaryIfRequested(prefixDir, sourceBinary, targetBinary);
-        WriteConfigFile(
-            configPath,
+        var installedConfig = new InstalledConfig(
             appId,
             installationId,
             organization,
             targetKey,
             username,
-            domain
+            domain,
+            configPath
         );
+        WriteConfigFile(installedConfig);
 
         var (globalKey, globalHelperValue) = await ConfigureGlobalHelperIfRequestedAsync(
             options.GlobalHelper,
@@ -130,13 +95,7 @@ internal sealed class AppInstaller : IAppInstaller
         );
         var (setupResult, identity) = await RunPostInstallActionsAsync(
             options,
-            appId,
-            installationId,
-            organization,
-            targetKey,
-            username,
-            domain,
-            configPath,
+            installedConfig,
             cancellationToken
         );
 
@@ -156,21 +115,21 @@ internal sealed class AppInstaller : IAppInstaller
         );
     }
 
-    private static (
-        string? PrefixDir,
-        string? TargetBinary,
-        string? SourceBinary
-    ) ResolveBinaryTargets(InstallOptions options)
+    internal static string ResolveGlobalHelperValue(
+        string? targetBinary,
+        string? aliasPath,
+        bool copyBinary
+    )
     {
-        if (!options.CopyBinary)
+        if (copyBinary && aliasPath is not null)
         {
-            return (null, null, null);
+            return "gh-app";
         }
-        var prefixDir = ResolvePrefixDir(options.PrefixDir);
-        var binaryName = OperatingSystem.IsWindows() ? "gh-app.exe" : "gh-app";
-        var targetBinary = Path.Combine(prefixDir, binaryName);
-        var sourceBinary = ResolveSourceBinary(options.BinaryPath);
-        return (prefixDir, targetBinary, sourceBinary);
+        if (targetBinary is not null)
+        {
+            return "!" + HelperCommand.QuotePath(targetBinary);
+        }
+        return "!gh-app";
     }
 
     private static string? InstallBinaryIfRequested(
@@ -187,149 +146,6 @@ internal sealed class AppInstaller : IAppInstaller
         return CreateHelperAlias(prefixDir, targetBinary);
     }
 
-    internal static string DefaultPrefixDir()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            var localAppData = Environment.GetFolderPath(
-                Environment.SpecialFolder.LocalApplicationData
-            );
-            return string.IsNullOrWhiteSpace(localAppData)
-                ? Path.GetFullPath(".")
-                : Path.Combine(localAppData, "gh-app", "bin");
-        }
-
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return Path.Combine(home, ".local", "bin");
-    }
-
-    private static string ResolvePrefixDir(string? prefix)
-    {
-        var raw = string.IsNullOrWhiteSpace(prefix) ? DefaultPrefixDir() : prefix;
-        return Path.GetFullPath(PathExpander.ExpandHome(raw));
-    }
-
-    private static string ResolveConfigDir(string? configDir)
-    {
-        if (!string.IsNullOrWhiteSpace(configDir))
-        {
-            return Path.GetFullPath(PathExpander.ExpandHome(configDir));
-        }
-
-        var userConfigPath = ConfigLoader.UserConfigPath();
-        var dir = string.IsNullOrEmpty(userConfigPath)
-            ? ""
-            : Path.GetDirectoryName(userConfigPath) ?? "";
-        if (dir.Length == 0)
-        {
-            throw new GhAppException("could not determine user config directory; pass -config-dir");
-        }
-        return Path.GetFullPath(dir);
-    }
-
-    private static string ResolveSourceBinary(string? binaryPath)
-    {
-        if (!string.IsNullOrWhiteSpace(binaryPath))
-        {
-            var resolved = Path.GetFullPath(PathExpander.ExpandHome(binaryPath));
-            if (!File.Exists(resolved))
-            {
-                throw new GhAppException($"binary not found: {resolved}");
-            }
-            return resolved;
-        }
-
-        var processPath = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(processPath) || IsDotnetHost(processPath))
-        {
-            throw new GhAppException(
-                "cannot self-install when running via dotnet host; publish a single-file binary or pass -binary PATH"
-            );
-        }
-        return Path.GetFullPath(processPath);
-    }
-
-    private static bool IsDotnetHost(string path)
-    {
-        var fileName = Path.GetFileName(path);
-        return string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(fileName, "dotnet.exe", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private long ResolveAppId(string? raw)
-    {
-        var value = string.IsNullOrWhiteSpace(raw) ? Prompt("GitHub App ID") : raw.Trim();
-        return ParsePositiveId(value, "App ID");
-    }
-
-    private (long? InstallationId, string? Organization) ResolveInstallation(
-        string? rawInstallationId,
-        string? rawOrganization
-    )
-    {
-        var installationText = (rawInstallationId ?? "").Trim();
-        var orgText = (rawOrganization ?? "").Trim();
-
-        if (installationText.Length == 0 && orgText.Length == 0)
-        {
-            installationText = Prompt(
-                "Installation ID (leave blank to use organization)",
-                allowEmpty: true
-            );
-            if (installationText.Length == 0)
-            {
-                orgText = Prompt("Organization");
-            }
-        }
-
-        if (installationText.Length > 0)
-        {
-            return (ParsePositiveId(installationText, "installation ID"), null);
-        }
-        if (orgText.Length == 0)
-        {
-            throw new GhAppException("provide installation ID or organization");
-        }
-        return (null, orgText);
-    }
-
-    private string? ResolveKeySource(string? rawKeyPath, string defaultTargetKey, bool copyKey)
-    {
-        var text = (rawKeyPath ?? "").Trim();
-        var needsPrompt = text.Length == 0 && (!copyKey || !File.Exists(defaultTargetKey));
-        if (needsPrompt)
-        {
-            text = Prompt("Private key .pem path");
-        }
-        if (text.Length == 0)
-        {
-            return null;
-        }
-        var fullPath = Path.GetFullPath(PathExpander.ExpandHome(text));
-        if (!File.Exists(fullPath))
-        {
-            throw new GhAppException($"private key not found: {fullPath}");
-        }
-        return fullPath;
-    }
-
-    private static string ResolveDomain(string? rawDomain)
-    {
-        var value = string.IsNullOrWhiteSpace(rawDomain) ? "github.com" : rawDomain;
-        var info = DomainInfo.Parse(value);
-        return info.Domain;
-    }
-
-    private static string ResolveUsername(string? rawUsername)
-    {
-        var value = string.IsNullOrWhiteSpace(rawUsername) ? "x-access-token" : rawUsername.Trim();
-        if (value.Contains('\r') || value.Contains('\n'))
-        {
-            throw new GhAppException("username contains a newline");
-        }
-        return value;
-    }
-
     private static void ValidateOverwriteGuards(
         string configPath,
         string targetKey,
@@ -344,7 +160,6 @@ internal sealed class AppInstaller : IAppInstaller
                 $"config already exists: {configPath} (use -force to replace it)"
             );
         }
-
         if (!copyKey)
         {
             return;
@@ -443,26 +258,18 @@ internal sealed class AppInstaller : IAppInstaller
         }
     }
 
-    private static void WriteConfigFile(
-        string configPath,
-        long appId,
-        long? installationId,
-        string? organization,
-        string targetKey,
-        string username,
-        string domain
-    )
+    private static void WriteConfigFile(InstalledConfig config)
     {
         var payload = new InstallConfigPayload(
-            appId,
-            installationId,
-            organization,
-            targetKey,
-            username,
-            domain
+            config.AppId,
+            config.InstallationId,
+            config.Organization,
+            config.KeyPath,
+            config.Username,
+            config.Domain
         );
         var json = JsonSerializer.Serialize(payload, ConfigJsonOptions) + "\n";
-        AtomicFile.WriteText(configPath, json, SecretFileMode);
+        AtomicFile.WriteText(config.ConfigPath, json, SecretFileMode);
     }
 
     private async Task<(string? Key, string? Helper)> ConfigureGlobalHelperIfRequestedAsync(
@@ -504,32 +311,9 @@ internal sealed class AppInstaller : IAppInstaller
         return (credentialKey, helperValue);
     }
 
-    internal static string ResolveGlobalHelperValue(
-        string? targetBinary,
-        string? aliasPath,
-        bool copyBinary
-    )
-    {
-        if (copyBinary && aliasPath is not null)
-        {
-            return "gh-app";
-        }
-        if (targetBinary is not null)
-        {
-            return "!" + HelperCommand.ShellQuote(targetBinary.Replace('\\', '/'));
-        }
-        return "!gh-app";
-    }
-
     private async Task<(SetupResult? Setup, BotIdentity? Identity)> RunPostInstallActionsAsync(
         InstallOptions options,
-        long appId,
-        long? installationId,
-        string? organization,
-        string targetKey,
-        string username,
-        string domain,
-        string configPath,
+        InstalledConfig config,
         CancellationToken cancellationToken
     )
     {
@@ -540,13 +324,13 @@ internal sealed class AppInstaller : IAppInstaller
 
         var settings = new AppSettings
         {
-            AppId = appId,
-            InstallationId = installationId ?? 0,
-            Organization = organization ?? "",
-            PrivateKeyFile = targetKey,
-            Username = username,
-            Domain = domain,
-            ConfigPath = configPath,
+            AppId = config.AppId,
+            InstallationId = config.InstallationId ?? 0,
+            Organization = config.Organization ?? "",
+            PrivateKeyFile = config.KeyPath,
+            Username = config.Username,
+            Domain = config.Domain,
+            ConfigPath = config.ConfigPath,
         };
         try
         {
@@ -578,35 +362,6 @@ internal sealed class AppInstaller : IAppInstaller
         {
             settings.ClearPrivateKey();
         }
-    }
-
-    private string Prompt(string label, bool allowEmpty = false)
-    {
-        if (_console.InputRedirected)
-        {
-            throw new GhAppException($"missing {label} (run interactively or pass a flag)");
-        }
-        _console.Out.Write($"{label}: ");
-        _console.Out.Flush();
-        var value = (_console.In.ReadLine() ?? "").Trim();
-        if (value.Length == 0 && !allowEmpty)
-        {
-            throw new GhAppException($"missing {label}");
-        }
-        return value;
-    }
-
-    private static long ParsePositiveId(string raw, string label)
-    {
-        if (
-            raw.Length == 0
-            || !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
-            || id <= 0
-        )
-        {
-            throw new GhAppException($"{label} must be a positive integer");
-        }
-        return id;
     }
 
     private static bool PathsEqual(string left, string right)
@@ -647,13 +402,4 @@ internal sealed class AppInstaller : IAppInstaller
             return null;
         }
     }
-
-    private sealed record InstallConfigPayload(
-        [property: JsonPropertyName("appId")] long AppId,
-        [property: JsonPropertyName("installationId")] long? InstallationId,
-        [property: JsonPropertyName("organization")] string? Organization,
-        [property: JsonPropertyName("privateKeyPath")] string PrivateKeyPath,
-        [property: JsonPropertyName("username")] string Username,
-        [property: JsonPropertyName("domain")] string Domain
-    );
 }

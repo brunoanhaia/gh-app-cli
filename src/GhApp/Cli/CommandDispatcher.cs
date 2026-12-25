@@ -491,10 +491,15 @@ internal sealed class CommandDispatcher
             _out.Write(copyBinary ? HelpText.Install : HelpText.Init);
             return 0;
         }
+        var command = copyBinary ? "install" : "init";
         if (parsed.Positionals.Count != 0)
         {
-            var command = copyBinary ? "install" : "init";
             _error.WriteLine($"usage: gh-app {command} [flags]");
+            return 1;
+        }
+        if (parsed.IsSet("config"))
+        {
+            _error.WriteLine($"gh-app {command} takes --config-dir, not -config");
             return 1;
         }
 
@@ -524,6 +529,13 @@ internal sealed class CommandDispatcher
 
     private void WriteInstallSummary(InstallResult result)
     {
+        WriteInstallEvents(result);
+        WriteInstalledPaths(result);
+        WritePostInstallHints(result);
+    }
+
+    private void WriteInstallEvents(InstallResult result)
+    {
         if (result.BackupConfigPath is not null)
         {
             _out.WriteLine($"Backed up existing config to {result.BackupConfigPath}");
@@ -533,6 +545,12 @@ internal sealed class CommandDispatcher
             _out.WriteLine(
                 $"Configured global {result.GlobalCredentialKey}={result.GlobalCredentialHelper} (other hosts preserved)."
             );
+            if (!result.PrefixInPath && result.GlobalCredentialHelper == "gh-app")
+            {
+                _out.WriteLine(
+                    $"warning: add {result.PrefixDir} to PATH before running git so git-credential-gh-app can be found."
+                );
+            }
         }
         if (result.Setup is { } setup)
         {
@@ -542,7 +560,10 @@ internal sealed class CommandDispatcher
         {
             _out.WriteLine(JsonSerializer.Serialize(identity, IdentityJsonOptions));
         }
+    }
 
+    private void WriteInstalledPaths(InstallResult result)
+    {
         _out.WriteLine();
         _out.WriteLine(result.BinaryPath is not null ? "Installed:" : "Configured:");
         if (result.BinaryPath is not null)
@@ -555,7 +576,10 @@ internal sealed class CommandDispatcher
         }
         _out.WriteLine($"  config: {result.ConfigPath}");
         _out.WriteLine($"  key   : {result.KeyPath}");
+    }
 
+    private void WritePostInstallHints(InstallResult result)
+    {
         if (result.CopiedKeySourcePath is not null)
         {
             _out.WriteLine();
@@ -563,12 +587,10 @@ internal sealed class CommandDispatcher
                 $"Note: private key was copied; consider removing the original at {result.CopiedKeySourcePath}."
             );
         }
-
         if (result.PrefixDir is not null && !result.PrefixInPath)
         {
             WritePathHint(result.PrefixDir);
         }
-
         var invocation = result.BinaryPath is not null ? $"\"{result.BinaryPath}\"" : "gh-app";
         _out.WriteLine();
         _out.WriteLine("Next steps:");
