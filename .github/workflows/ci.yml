@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+
+permissions: {}
+
+jobs:
+  build-test:
+    name: Build + tests (.NET 10)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore local tools
+        run: dotnet tool restore
+
+      - name: Formatting (CSharpier)
+        run: dotnet csharpier check .
+
+      # git credential-cache (used by GitCredentialCacheTests) refuses sockets in /tmp (1777);
+      # TMPDIR pointing to a runner-owned 0700 dir fixes it without touching the tests.
+      - name: Tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp" && chmod 700 "$RUNNER_TEMP/tmp"
+          TMPDIR="$RUNNER_TEMP/tmp" dotnet test --solution GhApp.slnx -c Release
