@@ -69,18 +69,7 @@ internal static class GitConfigGenerator
     private static string ResolveContextUrl(GitHubAccount? account, DomainInfo domainInfo)
     {
         var candidate = account?.HtmlUrl?.Trim().TrimEnd('/') ?? "";
-        if (
-            candidate.Length > 0
-            && Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
-            && string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
-            && string.IsNullOrEmpty(uri.UserInfo)
-            && string.Equals(uri.Host, domainInfo.Host, StringComparison.OrdinalIgnoreCase)
-            && (
-                domainInfo.Port is { } port
-                    ? uri.Port == port
-                    : uri.IsDefaultPort || uri.Port == 443
-            )
-        )
+        if (IsTrustedContextUrl(candidate, domainInfo))
         {
             return candidate;
         }
@@ -89,6 +78,28 @@ internal static class GitConfigGenerator
         return login.Length == 0
             ? $"https://{domainInfo.Domain}"
             : $"https://{domainInfo.Domain}/{login}";
+    }
+
+    private static bool IsTrustedContextUrl(string candidate, DomainInfo domainInfo)
+    {
+        if (candidate.Length == 0 || !Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+        if (
+            !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase)
+            || !string.IsNullOrEmpty(uri.UserInfo)
+        )
+        {
+            return false;
+        }
+        return string.Equals(uri.Host, domainInfo.Host, StringComparison.OrdinalIgnoreCase)
+            && IsExpectedPort(uri, domainInfo.Port);
+    }
+
+    private static bool IsExpectedPort(Uri uri, int? expectedPort)
+    {
+        return expectedPort is { } port ? uri.Port == port : uri.IsDefaultPort || uri.Port == 443;
     }
 
     internal static string EscapeGit(string value)

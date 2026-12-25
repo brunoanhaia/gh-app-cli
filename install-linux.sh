@@ -251,7 +251,7 @@ if [ -n "$key_source" ] && [ "$key_source" != "$target_key" ]; then
     if [ -e "$target_key" ] && [ "$force" -eq 0 ]; then
         fail "key already exists: $target_key (use --force to replace it)"
     fi
-elif [ ! -f "$target_key" ]; then
+elif [[ ! -f "$target_key" ]]; then
     fail "private key not found: $target_key"
 fi
 
@@ -261,7 +261,7 @@ if [ -e "$config_path" ] && [ "$force" -eq 1 ]; then
     printf 'Backed up existing config to %s\n' "$backup"
 fi
 
-if [ -n "$key_source" ] && [ "$key_source" != "$target_key" ]; then
+if [[ -n "$key_source" ]] && [[ "$key_source" != "$target_key" ]]; then
     install -m 600 "$key_source" "$target_key"
 else
     chmod 600 "$target_key"

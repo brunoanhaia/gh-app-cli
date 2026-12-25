@@ -64,41 +64,20 @@ internal sealed class ExecutableResolver : IExecutableResolver
     {
         var tokens = new List<string>();
         var current = new StringBuilder();
+        var index = 0;
         char? quote = null;
 
-        for (var i = 0; i < value.Length; i++)
+        while (index < value.Length)
         {
-            var ch = value[i];
-            if (quote is { } q)
+            var ch = value[index];
+            if (quote is { } activeQuote)
             {
-                if (ch == q)
-                {
-                    quote = null;
-                }
-                else if (ch == '\\' && q == '"' && i + 1 < value.Length)
-                {
-                    current.Append(value[++i]);
-                }
-                else
-                {
-                    current.Append(ch);
-                }
-            }
-            else if (ch is '\'' or '"')
-            {
-                quote = ch;
-            }
-            else if (char.IsWhiteSpace(ch))
-            {
-                if (current.Length > 0)
-                {
-                    tokens.Add(current.ToString());
-                    current.Clear();
-                }
+                index += ConsumeQuotedChar(value, index, activeQuote, current, out quote);
             }
             else
             {
-                current.Append(ch);
+                ConsumeUnquotedChar(ch, current, tokens, ref quote);
+                index++;
             }
         }
 
@@ -106,11 +85,62 @@ internal sealed class ExecutableResolver : IExecutableResolver
         {
             throw new GhAppException($"unclosed quote in helper name: {value}");
         }
+        FlushToken(current, tokens);
+        return tokens;
+    }
+
+    private static int ConsumeQuotedChar(
+        string value,
+        int index,
+        char activeQuote,
+        StringBuilder current,
+        out char? nextQuote
+    )
+    {
+        var ch = value[index];
+        if (ch == activeQuote)
+        {
+            nextQuote = null;
+            return 1;
+        }
+        nextQuote = activeQuote;
+        if (ch == '\\' && activeQuote == '"' && index + 1 < value.Length)
+        {
+            current.Append(value[index + 1]);
+            return 2;
+        }
+        current.Append(ch);
+        return 1;
+    }
+
+    private static void ConsumeUnquotedChar(
+        char ch,
+        StringBuilder current,
+        List<string> tokens,
+        ref char? quote
+    )
+    {
+        if (ch is '\'' or '"')
+        {
+            quote = ch;
+        }
+        else if (char.IsWhiteSpace(ch))
+        {
+            FlushToken(current, tokens);
+        }
+        else
+        {
+            current.Append(ch);
+        }
+    }
+
+    private static void FlushToken(StringBuilder current, List<string> tokens)
+    {
         if (current.Length > 0)
         {
             tokens.Add(current.ToString());
+            current.Clear();
         }
-        return tokens;
     }
 
     private static string ResolveSymlink(string path)
