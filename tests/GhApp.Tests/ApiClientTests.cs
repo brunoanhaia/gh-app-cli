@@ -59,6 +59,7 @@ public sealed class ApiClientTests
                 }
                 if (path.StartsWith("/users/", StringComparison.Ordinal))
                 {
+                    Assert.Equal("ghs_test", request.Headers.Authorization?.Parameter);
                     return HttpResponses.Json("""{"id":347995100,"login":"orih-agent[bot]"}""");
                 }
                 if (path == "/app/installations/123/access_tokens")
@@ -198,7 +199,62 @@ public sealed class ApiClientTests
             client.CreateInstallationTokenAsync(123, TestContext.Current.CancellationToken)
         );
         Assert.Equal(403, error.StatusCode);
+        Assert.Contains(" at /app/installations/123/access_tokens", error.Message);
         Assert.Contains("Resource not accessible", error.Message);
+    }
+
+    [Fact]
+    public async Task ReusesJwtAndSendsVersionedUserAgent()
+    {
+        var authHeaders = new List<string?>();
+        var userAgents = new List<string>();
+        using var http = new HttpClient(
+            new StubHttpMessageHandler(request =>
+            {
+                authHeaders.Add(request.Headers.Authorization?.Parameter);
+                userAgents.Add(request.Headers.UserAgent.ToString());
+                if (request.RequestUri!.AbsolutePath == "/app")
+                {
+                    return HttpResponses.Json("""{"slug":"orih-agent"}""");
+                }
+                if (request.RequestUri.AbsolutePath.StartsWith("/users/", StringComparison.Ordinal))
+                {
+                    return HttpResponses.Json("""{"id":347995100,"login":"orih-agent[bot]"}""");
+                }
+                return HttpResponses.Json(
+                    """{"token":"ghs_test","expires_at":"2026-10-25T13:00:00Z"}"""
+                );
+            })
+        );
+        using var client = new GitHubAppClient(Settings(), http, "https://api.test");
+        await client.CreateInstallationTokenAsync(123, TestContext.Current.CancellationToken);
+        await client.GetIdentityAsync(false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(authHeaders[0], authHeaders[1]);
+        Assert.Null(authHeaders[2]);
+        Assert.All(userAgents, ua => Assert.StartsWith("gh-app-dotnet/", ua));
+    }
+
+    [Fact]
+    public async Task ListInstallationsEnforcesPaginationLimit()
+    {
+        var fullPage = JsonSerializer.Serialize(
+            Enumerable
+                .Range(1, 100)
+                .Select(i => new
+                {
+                    id = i,
+                    account = new { login = $"u{i}", html_url = $"https://github.com/u{i}" },
+                })
+        );
+        using var http = new HttpClient(
+            new StubHttpMessageHandler(_ => HttpResponses.Json(fullPage))
+        );
+        using var client = new GitHubAppClient(Settings(), http, "https://api.test");
+        var error = await Assert.ThrowsAsync<GhAppException>(() =>
+            client.ListInstallationsAsync(TestContext.Current.CancellationToken)
+        );
+        Assert.Contains("pagination limit", error.Message);
     }
 
     [Fact]

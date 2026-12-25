@@ -19,8 +19,8 @@ public sealed class GitRunnerTests
             Assert.Equal(Path.GetFullPath(repository), prepared);
 
             await _git.SetConfigAsync(repository, "user.name", "bot", cancellationToken);
-            Assert.Contains(
-                "bot",
+            Assert.Equal(
+                ["bot"],
                 await _git.GetAllConfigAsync(repository, "user.name", cancellationToken)
             );
 
@@ -36,8 +36,7 @@ public sealed class GitRunnerTests
                 "credential.helper",
                 cancellationToken
             );
-            Assert.Equal("", helpers[0]);
-            Assert.Contains("helper", helpers);
+            Assert.Equal(["", "helper"], helpers);
 
             await _git.RunCheckedAsync(
                 repository,

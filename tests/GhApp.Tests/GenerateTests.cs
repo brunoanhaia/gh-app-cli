@@ -60,8 +60,26 @@ public sealed class GenerateTests
         Assert.Contains("[credential \"https://ghe.example.com:8443/acme\"]", text);
         Assert.Contains("-domain ghe.example.com:8443", text);
         Assert.Contains("[credential \"https://ghe.example.com:8443\"]", text);
-        Assert.Contains("\tinsteadOf = ssh://git@ghe.example.com:8443/", text);
-        Assert.DoesNotContain("insteadOf = git@ghe.example.com:8443:", text);
+        Assert.Contains("\tinsteadOf = ssh://git@ghe.example.com/", text);
+        Assert.DoesNotContain("insteadOf = git@ghe.example.com", text);
+    }
+
+    [Fact]
+    public void IgnoresUntrustedHtmlUrl()
+    {
+        var output = new StringWriter();
+        var installations = new[]
+        {
+            new GitHubInstallation(9, new GitHubAccount("acme", "https://evil.example.com/acme")),
+        };
+        GitConfigGenerator.Write(
+            output,
+            installations,
+            new GenerateOptions("github.com", "x-access-token", 1, "/pk.pem", ["gh-app"])
+        );
+        var text = output.ToString();
+        Assert.Contains("[credential \"https://github.com/acme\"]", text);
+        Assert.DoesNotContain("evil.example.com", text);
     }
 
     [Fact]

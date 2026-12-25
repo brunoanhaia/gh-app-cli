@@ -91,4 +91,25 @@ public sealed class CliParserTests
     {
         Assert.Throws<GhAppException>(() => CliParser.Parse(["-config"], ValueFlags, NoBoolFlags));
     }
+
+    [Fact]
+    public void TripleDashFlagFails()
+    {
+        Assert.Throws<GhAppException>(() => CliParser.Parse(["---help"], ValueFlags, NoBoolFlags));
+        Assert.Throws<GhAppException>(() =>
+            CliParser.Parse(["---config", "x"], ValueFlags, NoBoolFlags)
+        );
+    }
+
+    [Fact]
+    public void ValueFlagDoesNotConsumeKnownFlag()
+    {
+        Assert.Throws<GhAppException>(() =>
+            CliParser.Parse(
+                ["-config", "--verify"],
+                ValueFlags,
+                new HashSet<string>(["verify"], StringComparer.Ordinal)
+            )
+        );
+    }
 }

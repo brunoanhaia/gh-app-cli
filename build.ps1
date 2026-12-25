@@ -1,10 +1,19 @@
 param(
-    [string]$Version = "1.0.0",
+    [string]$Version = "",
     [string]$Dotnet = "",
     [switch]$SkipTests
 )
 
 $ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    [xml]$csproj = Get-Content (Join-Path $root "src/GhApp/GhApp.csproj")
+    $Version = $csproj.Project.PropertyGroup.Version | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = "1.0.0"
+    }
+}
 
 if ([string]::IsNullOrWhiteSpace($Dotnet)) {
     if ($env:DOTNET) {
@@ -22,7 +31,6 @@ $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 $env:DOTNET_NOLOGO = "1"
 $env:DOTNET_CLI_UI_LANGUAGE = "en-US"
 
-$root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Push-Location $root
 try {
     & $Dotnet --version

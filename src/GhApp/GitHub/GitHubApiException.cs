@@ -1,6 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
-using System.Text.Json;
 using GhApp.Support;
 
 namespace GhApp.GitHub;
@@ -27,7 +25,7 @@ internal sealed class GitHubApiException : GhAppException
             detail = detail[..1000] + "...";
         }
         return detail.Length == 0
-            ? $"GitHub API {(int)statusCode} em {path}"
-            : $"GitHub API {(int)statusCode} em {path}: {detail}";
+            ? $"GitHub API {(int)statusCode} at {path}"
+            : $"GitHub API {(int)statusCode} at {path}: {detail}";
     }
 }

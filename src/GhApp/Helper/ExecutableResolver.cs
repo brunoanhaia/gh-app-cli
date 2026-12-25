@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Text;
+using GhApp.Support;
 
 namespace GhApp.Helper;
 
@@ -41,7 +43,74 @@ internal sealed class ExecutableResolver : IExecutableResolver
         {
             return DefaultPrefix();
         }
-        return [helperName];
+        if (helperName.Contains('\r') || helperName.Contains('\n'))
+        {
+            throw new GhAppException("helper name contains a newline");
+        }
+        // Preserve a single executable path that contains spaces.
+        if (!ContainsUnquotedWhitespace(helperName) || File.Exists(helperName))
+        {
+            return [helperName];
+        }
+        return SplitCommand(helperName);
+    }
+
+    private static bool ContainsUnquotedWhitespace(string value)
+    {
+        return value.Any(char.IsWhiteSpace);
+    }
+
+    private static IReadOnlyList<string> SplitCommand(string value)
+    {
+        var tokens = new List<string>();
+        var current = new StringBuilder();
+        char? quote = null;
+
+        for (var i = 0; i < value.Length; i++)
+        {
+            var ch = value[i];
+            if (quote is { } q)
+            {
+                if (ch == q)
+                {
+                    quote = null;
+                }
+                else if (ch == '\\' && q == '"' && i + 1 < value.Length)
+                {
+                    current.Append(value[++i]);
+                }
+                else
+                {
+                    current.Append(ch);
+                }
+            }
+            else if (ch is '\'' or '"')
+            {
+                quote = ch;
+            }
+            else if (char.IsWhiteSpace(ch))
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+
+        if (quote is not null)
+        {
+            throw new GhAppException($"unclosed quote in helper name: {value}");
+        }
+        if (current.Length > 0)
+        {
+            tokens.Add(current.ToString());
+        }
+        return tokens;
     }
 
     private static string ResolveSymlink(string path)

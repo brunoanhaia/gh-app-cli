@@ -1,3 +1,4 @@
+using GhApp.Credential;
 using GhApp.Git;
 using GhApp.GitHub;
 using GhApp.Helper;
@@ -6,6 +7,8 @@ using GhApp.Setup;
 using GhApp.Support;
 
 namespace GhApp.Services;
+
+internal sealed record GhTokenResult(string Token, IReadOnlyList<string> Warnings);
 
 internal sealed record SetupResult(
     string Repository,
@@ -60,6 +63,12 @@ internal interface IGhAppService
         AppSettings settings,
         string? helperName,
         bool includeUser,
+        CancellationToken cancellationToken = default
+    );
+
+    Task<GhTokenResult> GetOrRefreshGhTokenAsync(
+        AppSettings settings,
+        IGitCredentialCache credentialCache,
         CancellationToken cancellationToken = default
     );
 }
@@ -207,5 +216,66 @@ internal sealed class GhAppService : IGhAppService
         using var writer = new StringWriter();
         GhApp.Generate.GitConfigGenerator.Write(writer, installations, options);
         return new GeneratedConfig(writer.ToString(), installations);
+    }
+
+    public async Task<GhTokenResult> GetOrRefreshGhTokenAsync(
+        AppSettings settings,
+        IGitCredentialCache credentialCache,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var warnings = new List<string>();
+        var cacheKey = BuildGhCacheKey(settings);
+
+        CachedCredential? cached = null;
+        try
+        {
+            cached = await credentialCache.GetAsync(settings.Domain, cacheKey, cancellationToken);
+        }
+        catch (GhAppException ex)
+        {
+            warnings.Add($"warning: token cache unavailable: {ex.Message}");
+        }
+
+        if (
+            cached is not null
+            && cached.ExpiresAt is { } expiresAt
+            && expiresAt > DateTimeOffset.UtcNow.AddMinutes(5)
+        )
+        {
+            return new GhTokenResult(cached.Token, warnings);
+        }
+
+        using var client = _clientFactory.Create(settings);
+        var installationId = await client.GetInstallationIdAsync(cancellationToken);
+        var minted = await client.CreateInstallationTokenAsync(installationId, cancellationToken);
+
+        try
+        {
+            await credentialCache.StoreAsync(
+                settings.Domain,
+                cacheKey,
+                settings.Username,
+                minted.Token,
+                minted.ExpiresAt,
+                cancellationToken
+            );
+        }
+        catch (GhAppException ex)
+        {
+            warnings.Add($"warning: could not cache token: {ex.Message}");
+        }
+
+        return new GhTokenResult(minted.Token, warnings);
+    }
+
+    internal static string BuildGhCacheKey(AppSettings settings)
+    {
+        if (settings.InstallationId > 0)
+        {
+            return $"gh-app/{settings.AppId}/{settings.InstallationId}";
+        }
+        var org = settings.Organization.Trim().ToLowerInvariant();
+        return $"gh-app/{settings.AppId}/org/{org}";
     }
 }

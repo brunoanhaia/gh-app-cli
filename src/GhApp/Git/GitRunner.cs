@@ -1,6 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
-using System.Text;
 using GhApp.Support;
 
 namespace GhApp.Git;
@@ -9,66 +6,26 @@ internal sealed record GitResult(int ExitCode, string StandardOutput, string Sta
 
 internal sealed class GitRunner : IGitRunner
 {
-    public async Task<GitResult> RunAsync(
+    public Task<GitResult> RunAsync(
         string? repository,
         IReadOnlyList<string> args,
         CancellationToken cancellationToken = default
     )
     {
-        var startInfo = new ProcessStartInfo("git")
-        {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
+        var fullArgs = new List<string>(args.Count + (repository is null ? 0 : 2));
         if (repository is not null)
         {
-            startInfo.ArgumentList.Add("-C");
-            startInfo.ArgumentList.Add(repository);
+            fullArgs.Add("-C");
+            fullArgs.Add(repository);
         }
-        foreach (var arg in args)
-        {
-            startInfo.ArgumentList.Add(arg);
-        }
-
-        using var process = new Process { StartInfo = startInfo };
-        try
-        {
-            if (!process.Start())
-            {
-                throw new GhAppException("could not start git");
-            }
-        }
-        catch (Win32Exception ex)
-        {
-            throw new GhAppException("git not found in PATH", ex);
-        }
-
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        try
-        {
-            await process.WaitForExitAsync(cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            try
-            {
-                process.Kill(entireProcessTree: true);
-            }
-            catch
-            {
-                // best effort
-            }
-            throw;
-        }
-
-        var stdout = await stdoutTask;
-        var stderr = await stderrTask;
-        return new GitResult(process.ExitCode, stdout, stderr);
+        fullArgs.AddRange(args);
+        return ProcessExecutor.RunAsync(
+            "git",
+            fullArgs,
+            standardInput: null,
+            cancellationToken,
+            "git not found in PATH"
+        );
     }
 
     public async Task<string> RunCheckedAsync(
@@ -202,8 +159,21 @@ internal sealed class GitRunner : IGitRunner
                 $"git config --get-all {key} failed: {result.StandardError.Trim()}"
             );
         }
-        return result
-            .StandardOutput.Split('\n', StringSplitOptions.None)
+        var output = result.StandardOutput;
+        if (output.Length == 0)
+        {
+            return [];
+        }
+        if (output.EndsWith("\r\n", StringComparison.Ordinal))
+        {
+            output = output[..^2];
+        }
+        else if (output.EndsWith('\n'))
+        {
+            output = output[..^1];
+        }
+        return output
+            .Split('\n', StringSplitOptions.None)
             .Select(line => line.TrimEnd('\r'))
             .ToList();
     }

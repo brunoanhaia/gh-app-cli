@@ -12,6 +12,14 @@ namespace GhApp.Cli;
 
 internal sealed class CommandDispatcher
 {
+    private static readonly JsonSerializerOptions IdentityJsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
     private readonly TextWriter _out;
     private readonly TextWriter _error;
     private readonly TextReader _in;
@@ -155,26 +163,26 @@ internal sealed class CommandDispatcher
         }
 
         var settings = Resolve(parsed);
-        settings.ValidateAuth();
-        var verify = parsed.Bool("verify");
-        if (verify)
+        try
         {
-            settings.ValidateInstallation();
-        }
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var identity = await _service.GetIdentityAsync(settings, verify, cts.Token);
-        var json = JsonSerializer.Serialize(
-            identity,
-            new JsonSerializerOptions
+            settings.ValidateAuth();
+            var verify = parsed.Bool("verify");
+            if (verify)
             {
-                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                settings.ValidateInstallation();
             }
-        );
-        _out.Write(json);
-        _out.Flush();
-        return 0;
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            var identity = await _service.GetIdentityAsync(settings, verify, cts.Token);
+            var json = JsonSerializer.Serialize(identity, IdentityJsonOptions);
+            _out.Write(json);
+            _out.Flush();
+            return 0;
+        }
+        finally
+        {
+            settings.ClearPrivateKey();
+        }
     }
 
     private async Task<int> RunTokenAsync(string[] args)
@@ -192,14 +200,21 @@ internal sealed class CommandDispatcher
         }
 
         var settings = Resolve(parsed);
-        settings.ValidateAuth();
-        settings.ValidateInstallation();
+        try
+        {
+            settings.ValidateAuth();
+            settings.ValidateInstallation();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var token = await _service.GetTokenAsync(settings, cts.Token);
-        _out.Write(token.Token);
-        _out.Flush();
-        return 0;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var token = await _service.GetTokenAsync(settings, cts.Token);
+            _out.Write(token.Token);
+            _out.Flush();
+            return 0;
+        }
+        finally
+        {
+            settings.ClearPrivateKey();
+        }
     }
 
     private async Task<int> RunGhAsync(string[] args)
@@ -207,51 +222,27 @@ internal sealed class CommandDispatcher
         var settings = Resolve(
             new ParsedArgs(new Dictionary<string, string?>(StringComparer.Ordinal), [], false)
         );
-        settings.ValidateAuth();
-        settings.ValidateInstallation();
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var installationId = await _service.GetInstallationIdAsync(settings, cts.Token);
-        var cacheKey = $"gh-app/{settings.AppId}/{installationId}";
-
-        CachedCredential? cached = null;
+        string token;
         try
         {
-            cached = await _credentialCache.GetAsync(settings.Domain, cacheKey, cts.Token);
-        }
-        catch (GhAppException ex)
-        {
-            _error.WriteLine($"warning: token cache unavailable: {ex.Message}");
-        }
+            settings.ValidateAuth();
+            settings.ValidateInstallation();
 
-        string token;
-        if (
-            cached is not null
-            && cached.ExpiresAt is { } expiresAt
-            && expiresAt > DateTimeOffset.UtcNow.AddMinutes(5)
-        )
-        {
-            token = cached.Token;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var tokenResult = await _service.GetOrRefreshGhTokenAsync(
+                settings,
+                _credentialCache,
+                cts.Token
+            );
+            foreach (var warning in tokenResult.Warnings)
+            {
+                _error.WriteLine(warning);
+            }
+            token = tokenResult.Token;
         }
-        else
+        finally
         {
-            var minted = await _service.GetTokenAsync(settings, installationId, cts.Token);
-            token = minted.Token;
-            try
-            {
-                await _credentialCache.StoreAsync(
-                    settings.Domain,
-                    cacheKey,
-                    settings.Username,
-                    minted.Token,
-                    minted.ExpiresAt,
-                    cts.Token
-                );
-            }
-            catch (GhAppException ex)
-            {
-                _error.WriteLine($"warning: could not cache token: {ex.Message}");
-            }
+            settings.ClearPrivateKey();
         }
 
         return await _ghCli.RunAsync(settings, token, args);
@@ -271,7 +262,14 @@ internal sealed class CommandDispatcher
         }
         if (parsed.Positionals.Count != 1)
         {
-            if (helperMode)
+            if (parsed.Positionals.Count > 1 && parsed.Positionals[0] == "gh")
+            {
+                _error.WriteLine(
+                    "gh-app flags are not supported before gh; use GH_APP_CONFIG instead"
+                );
+                return 1;
+            }
+            if (helperMode && (_inputRedirected || parsed.Positionals.Count > 1))
             {
                 return 0;
             }
@@ -279,7 +277,20 @@ internal sealed class CommandDispatcher
             return 1;
         }
 
-        switch (parsed.Positionals[0])
+        var operation = parsed.Positionals[0];
+        if (!helperMode && operation != "generate")
+        {
+            foreach (var flag in new[] { "helper-name", "output", "include-user" })
+            {
+                if (parsed.IsSet(flag))
+                {
+                    _error.WriteLine($"flag -{flag} is only valid with generate");
+                    return 1;
+                }
+            }
+        }
+
+        switch (operation)
         {
             case "store":
             case "erase":
@@ -303,17 +314,18 @@ internal sealed class CommandDispatcher
                     // Git custom helpers must ignore unsupported operations.
                     return 0;
                 }
-                _error.WriteLine($"unknown operation: {parsed.Positionals[0]}");
+                _error.WriteLine($"unknown operation: {operation}");
                 return 1;
         }
     }
 
     private async Task<int> CredentialGetAsync(ParsedArgs parsed)
     {
+        AppSettings? settings = null;
         try
         {
             CredentialRequest? request = _inputRedirected ? CredentialProtocol.Parse(_in) : null;
-            var settings = Resolve(parsed);
+            settings = Resolve(parsed);
             if (request is not null && !CredentialProtocol.Allowed(request, settings.Domain))
             {
                 return 0;
@@ -351,6 +363,10 @@ internal sealed class CommandDispatcher
             _error.WriteLine($"error: {ex.Message}");
             return 1;
         }
+        finally
+        {
+            settings?.ClearPrivateKey();
+        }
     }
 
     private async Task<int> RunGenerateAsync(string[] args)
@@ -376,17 +392,25 @@ internal sealed class CommandDispatcher
     private async Task<int> GenerateCoreAsync(ParsedArgs parsed)
     {
         var settings = Resolve(parsed);
-        settings.ValidateAuth();
+        GeneratedConfig generated;
+        try
+        {
+            settings.ValidateAuth();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        var helperName = parsed.IsSet("helper-name") ? parsed.Value("helper-name") : null;
-        var includeUser = parsed.Bool("include-user");
-        var generated = await _service.GenerateConfigAsync(
-            settings,
-            helperName,
-            includeUser,
-            cts.Token
-        );
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var helperName = parsed.IsSet("helper-name") ? parsed.Value("helper-name") : null;
+            var includeUser = parsed.Bool("include-user");
+            generated = await _service.GenerateConfigAsync(
+                settings,
+                helperName,
+                includeUser,
+                cts.Token
+            );
+        }
+        finally
+        {
+            settings.ClearPrivateKey();
+        }
 
         var output = (parsed.Value("output") ?? "").Trim();
         if (output.Length == 0)
@@ -397,9 +421,25 @@ internal sealed class CommandDispatcher
         }
 
         var path = Path.GetFullPath(PathExpander.ExpandHome(output));
+        WriteFileAtomically(path, generated.Content);
+
+        _error.WriteLine($"config written to {path}");
+        return 0;
+    }
+
+    private static void WriteFileAtomically(string path, string content)
+    {
+        var directory = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(directory))
+        {
+            directory = Directory.GetCurrentDirectory();
+        }
+        var tempPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(path, generated.Content, new UTF8Encoding(false));
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(tempPath, content, Utf8NoBom);
+            File.Move(tempPath, path, overwrite: true);
         }
         catch (Exception ex)
             when (ex
@@ -411,9 +451,9 @@ internal sealed class CommandDispatcher
         {
             try
             {
-                if (File.Exists(path))
+                if (File.Exists(tempPath))
                 {
-                    File.Delete(path);
+                    File.Delete(tempPath);
                 }
             }
             catch
@@ -422,9 +462,6 @@ internal sealed class CommandDispatcher
             }
             throw new GhAppException($"could not write {path}: {ex.Message}", ex);
         }
-
-        _error.WriteLine($"config written to {path}");
-        return 0;
     }
 
     private async Task<int> RunSetupAsync(string[] args)
@@ -442,15 +479,23 @@ internal sealed class CommandDispatcher
         }
 
         var settings = Resolve(parsed);
-        settings.ValidateAuth();
-        settings.ValidateInstallation();
+        SetupResult result;
+        try
+        {
+            settings.ValidateAuth();
+            settings.ValidateInstallation();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var result = await _service.SetupRepositoryAsync(
-            settings,
-            parsed.Positionals[0],
-            cts.Token
-        );
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            result = await _service.SetupRepositoryAsync(
+                settings,
+                parsed.Positionals[0],
+                cts.Token
+            );
+        }
+        finally
+        {
+            settings.ClearPrivateKey();
+        }
         WriteSetupSummary(result);
         return 0;
     }
@@ -468,7 +513,7 @@ internal sealed class CommandDispatcher
         _out.WriteLine("Test:");
         _out.WriteLine($"  git -C \"{result.Repository}\" commit --allow-empty -m \"bot test\"");
         _out.WriteLine(
-            $"  git -C \"{result.Repository}\" log -1 --format=\"%an <%ae>%n%cn <%ce>%\""
+            $"  git -C \"{result.Repository}\" log -1 --format=\"%an <%ae>%n%cn <%ce>\""
         );
         _out.WriteLine($"  git -C \"{result.Repository}\" push");
     }

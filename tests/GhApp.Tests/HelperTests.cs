@@ -1,4 +1,5 @@
 using GhApp.Helper;
+using GhApp.Support;
 
 namespace GhApp.Tests;
 
@@ -56,5 +57,27 @@ public sealed class HelperTests
     {
         var resolver = new ExecutableResolver();
         Assert.Equal(["gh-app"], resolver.FromHelperName(" gh-app "));
+    }
+
+    [Fact]
+    public void SplitsHelperCommandWithArguments()
+    {
+        var resolver = new ExecutableResolver();
+        Assert.Equal(
+            ["dotnet", "/app/gh-app.dll"],
+            resolver.FromHelperName("dotnet /app/gh-app.dll")
+        );
+        Assert.Equal(
+            ["dotnet", "/my app/gh-app.dll"],
+            resolver.FromHelperName("dotnet '/my app/gh-app.dll'")
+        );
+    }
+
+    [Fact]
+    public void RejectsInvalidHelperName()
+    {
+        var resolver = new ExecutableResolver();
+        Assert.Throws<GhAppException>(() => resolver.FromHelperName("gh-app\nevil"));
+        Assert.Throws<GhAppException>(() => resolver.FromHelperName("dotnet '/unclosed"));
     }
 }

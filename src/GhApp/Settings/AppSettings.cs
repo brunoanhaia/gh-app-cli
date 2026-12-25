@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using GhApp.Support;
 
 namespace GhApp.Settings;
@@ -63,6 +64,15 @@ internal sealed class AppSettings
         if (InstallationId <= 0 && string.IsNullOrWhiteSpace(Organization))
         {
             throw new GhAppException("provide installationId or organization");
+        }
+    }
+
+    public void ClearPrivateKey()
+    {
+        if (PrivateKeyPem.Length > 0)
+        {
+            CryptographicOperations.ZeroMemory(PrivateKeyPem);
+            PrivateKeyPem = [];
         }
     }
 }

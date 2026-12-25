@@ -106,7 +106,8 @@ Features of the C#/.NET 10 `gh-app` implementation.
   segments.
 - Confirms the exact repository in the installation, with pagination.
 - Writes local `user.name` and `user.email`.
-- Resets inherited general and URL-specific `credential.helper` values.
+- Resets inherited general and URL-specific `credential.helper` values scoped
+  to `credential.https://<domain>.helper` (preserving other hosts).
 - Adds this app's local helper.
 - Does not commit or push.
 
@@ -129,14 +130,26 @@ Features of the C#/.NET 10 `gh-app` implementation.
 
 ## Build and quality
 
-- .NET 10, `net10.0`, nullable enabled, and warnings as errors in the app.
-- xUnit v3 with MTP (`xunit.v3.mtp-v2` 4.0.2) and 99 tests.
+- .NET 10, `net10.0`, nullable enabled, and warnings as errors across both
+  projects via `Directory.Build.props`.
+- xUnit v3 with MTP (`xunit.v3.mtp-v2` 4.0.2) and 116 tests.
 - `global.json` enables Microsoft.Testing.Platform for `dotnet test`.
 - CSharpier 1.3.0 as a local tool.
-- `build.ps1`/`build.sh` run tool restore, CSharpier check, tests, and publish
-  self-contained single-file builds.
+- `build.ps1`/`build.sh` read default `<Version>` from `src/GhApp/GhApp.csproj`,
+  run tool restore, CSharpier check, tests, and publish self-contained
+  single-file builds.
+- `PackAsTool` (`PackageId` and `ToolCommandName`: `gh-app`) for NuGet tool
+  distribution.
+- GitHub Actions CI (`ci.yml`) runs formatting and tests on Linux and Windows,
+  plus `dotnet pack`.
+- Release Please (`release.yml`) manages version/changelog, runs tests,
+  publishes the NuGet tool, and uploads `win-x64`, `linux-x64`, and
+  `linux-arm64` binaries to the GitHub Release.
+- Dependabot (`dependabot.yml`) tracks `nuget` (ignoring major bumps beyond
+  `net10.0` for `Microsoft.Extensions.DependencyInjection`) and
+  `github-actions`.
 - `install-linux.sh` provides a user-level Linux installation/configuration
-  flow.
+  flow with architecture auto-detection and domain-scoped `--global-helper`.
 - RIDs: `win-x64`, `linux-x64`, `linux-arm64`.
 - `InvariantGlobalization` to reduce the ICU dependency on Linux.
 - Coverage is not included by default; if needed, use `coverlet.MTP` 10.1.0.

@@ -72,8 +72,10 @@ internal static class CliParser
             }
             if (argument.Length > 1 && argument[0] == '-')
             {
-                var raw = argument.TrimStart('-');
-                if (raw.Length == 0)
+                var raw = argument.StartsWith("--", StringComparison.Ordinal)
+                    ? argument[2..]
+                    : argument[1..];
+                if (raw.Length == 0 || raw.StartsWith('-'))
                 {
                     throw new GhAppException($"invalid argument: {argument}");
                 }
@@ -109,7 +111,10 @@ internal static class CliParser
                     {
                         value = inlineValue;
                     }
-                    else if (index + 1 < args.Count)
+                    else if (
+                        index + 1 < args.Count
+                        && !IsKnownFlagToken(args[index + 1], valueFlags, boolFlags)
+                    )
                     {
                         value = args[++index];
                     }
@@ -128,5 +133,25 @@ internal static class CliParser
         }
 
         return new ParsedArgs(values, positionals, helpRequested);
+    }
+
+    private static bool IsKnownFlagToken(
+        string token,
+        IReadOnlySet<string> valueFlags,
+        IReadOnlySet<string> boolFlags
+    )
+    {
+        if (token.Length <= 1 || token[0] != '-' || token == "--")
+        {
+            return false;
+        }
+        var raw = token.StartsWith("--", StringComparison.Ordinal) ? token[2..] : token[1..];
+        if (raw.Length == 0 || raw.StartsWith('-'))
+        {
+            return false;
+        }
+        var equals = raw.IndexOf('=');
+        var name = equals >= 0 ? raw[..equals] : raw;
+        return name is "h" or "help" || valueFlags.Contains(name) || boolFlags.Contains(name);
     }
 }

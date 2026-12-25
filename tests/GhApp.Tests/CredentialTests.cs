@@ -60,14 +60,68 @@ public sealed class CredentialTests
     }
 
     [Fact]
-    public void MissingHostIsAllowed()
+    public void MissingHostIsDenied()
     {
-        Assert.True(
+        Assert.False(
             CredentialProtocol.Allowed(
                 new CredentialRequest { ["protocol"] = "https" },
                 "github.com"
             )
         );
+    }
+
+    [Fact]
+    public void HostAndUrlMismatchIsDenied()
+    {
+        Assert.False(
+            CredentialProtocol.Allowed(
+                new CredentialRequest
+                {
+                    ["protocol"] = "https",
+                    ["host"] = "github.com",
+                    ["url"] = "https://evil.example.com/acme/repo",
+                },
+                "github.com"
+            )
+        );
+        Assert.True(
+            CredentialProtocol.Allowed(
+                new CredentialRequest
+                {
+                    ["protocol"] = "https",
+                    ["host"] = "github.com",
+                    ["url"] = "https://github.com:443/acme/repo",
+                },
+                "github.com"
+            )
+        );
+    }
+
+    [Fact]
+    public void UrlWithUserInfoIsDenied()
+    {
+        Assert.False(
+            CredentialProtocol.Allowed(
+                new CredentialRequest
+                {
+                    ["protocol"] = "https",
+                    ["url"] = "https://user@github.com/acme/repo",
+                },
+                "github.com"
+            )
+        );
+    }
+
+    [Fact]
+    public void ParseStopsAtBlankLine()
+    {
+        var request = CredentialProtocol.Parse(
+            new StringReader(
+                "\nprotocol=https\nhost=github.com\n\nprotocol=http\nhost=evil.example.com\n"
+            )
+        );
+        Assert.Equal("https", request["protocol"]);
+        Assert.Equal("github.com", request["host"]);
     }
 
     [Fact]
