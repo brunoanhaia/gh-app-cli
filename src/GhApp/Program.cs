@@ -3,6 +3,7 @@ using GhApp.Credential;
 using GhApp.Git;
 using GhApp.GitHub;
 using GhApp.Helper;
+using GhApp.Install;
 using GhApp.Services;
 using GhApp.Setup;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +23,7 @@ internal static class Program
         services.AddSingleton<IExecutableResolver, ExecutableResolver>();
         services.AddSingleton<IGitHubAppClientFactory, GitHubAppClientFactory>();
         services.AddSingleton<IGhAppService, GhAppService>();
+        services.AddSingleton<IAppInstaller, AppInstaller>();
         services.AddSingleton<IGitCredentialCache, GitCredentialCache>();
         services.AddSingleton<IGhCliRunner, GhCliRunner>();
         services.AddTransient<CommandDispatcher>();

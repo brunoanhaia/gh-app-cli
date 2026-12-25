@@ -1,9 +1,9 @@
-using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using GhApp.Config;
 using GhApp.Credential;
+using GhApp.Install;
 using GhApp.Services;
 using GhApp.Settings;
 using GhApp.Support;
@@ -18,8 +18,6 @@ internal sealed class CommandDispatcher
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
-
     private readonly TextWriter _out;
     private readonly TextWriter _error;
     private readonly TextReader _in;
@@ -27,12 +25,14 @@ internal sealed class CommandDispatcher
     private readonly IGhAppService _service;
     private readonly IGitCredentialCache _credentialCache;
     private readonly IGhCliRunner _ghCli;
+    private readonly IAppInstaller _installer;
 
     public CommandDispatcher(
         ConsoleContext console,
         IGhAppService service,
         IGitCredentialCache credentialCache,
-        IGhCliRunner ghCli
+        IGhCliRunner ghCli,
+        IAppInstaller installer
     )
     {
         _out = console.Out;
@@ -42,6 +42,7 @@ internal sealed class CommandDispatcher
         _service = service;
         _credentialCache = credentialCache;
         _ghCli = ghCli;
+        _installer = installer;
     }
 
     public async Task<int> RunAsync(string[] args)
@@ -57,6 +58,7 @@ internal sealed class CommandDispatcher
             switch (args[0])
             {
                 case "help":
+                    return RunHelp(args.Skip(1).ToArray());
                 case "-h":
                 case "--help":
                     _out.Write(HelpText.General);
@@ -81,6 +83,10 @@ internal sealed class CommandDispatcher
                     return await RunGenerateAsync(args.Skip(1).ToArray());
                 case "setup":
                     return await RunSetupAsync(args.Skip(1).ToArray());
+                case "init":
+                    return await RunInstallAsync(args.Skip(1).ToArray(), copyBinary: false);
+                case "install":
+                    return await RunInstallAsync(args.Skip(1).ToArray(), copyBinary: true);
                 case "gh":
                     return await RunGhAsync(args.Skip(1).ToArray());
             }
@@ -122,6 +128,37 @@ internal sealed class CommandDispatcher
             _error.WriteLine($"error: {ex.Message}");
             return 1;
         }
+    }
+
+    private int RunHelp(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            _out.Write(HelpText.General);
+            return 0;
+        }
+
+        var text = args[0] switch
+        {
+            "init" => HelpText.Init,
+            "install" => HelpText.Install,
+            "identity" => HelpText.Identity,
+            "token" => HelpText.Token,
+            "credential" => HelpText.Credential,
+            "generate" => HelpText.Generate,
+            "setup" => HelpText.Setup,
+            "version" => HelpText.Version,
+            _ => null,
+        };
+        if (text is null)
+        {
+            _error.WriteLine($"unknown command: {args[0]}");
+            _error.WriteLine();
+            _error.Write(HelpText.General);
+            return 1;
+        }
+        _out.Write(text);
+        return 0;
     }
 
     private Task<int> RunVersionAsync(string[] args)
@@ -421,54 +458,163 @@ internal sealed class CommandDispatcher
         }
 
         var path = Path.GetFullPath(PathExpander.ExpandHome(output));
-        WriteFileAtomically(path, generated.Content);
+        AtomicFile.WriteText(
+            path,
+            generated.Content,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite
+        );
 
         _error.WriteLine($"config written to {path}");
         return 0;
     }
 
-    private static void WriteFileAtomically(string path, string content)
+    private async Task<int> RunInstallAsync(string[] args, bool copyBinary)
     {
-        var directory = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(directory))
-        {
-            directory = Directory.GetCurrentDirectory();
-        }
-        var tempPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
-        try
-        {
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(tempPath, content, Utf8NoBom);
-            if (!OperatingSystem.IsWindows())
-            {
-                var mode = File.Exists(path)
-                    ? File.GetUnixFileMode(path)
-                    : UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                File.SetUnixFileMode(tempPath, mode);
-            }
-            File.Move(tempPath, path, overwrite: true);
-        }
-        catch (Exception ex)
-            when (ex
-                    is IOException
-                        or UnauthorizedAccessException
-                        or ArgumentException
-                        or NotSupportedException
+        var valueFlags = copyBinary
+            ? ValueFlags(
+                "binary",
+                "prefix",
+                "config-dir",
+                "app-id",
+                "installation-id",
+                "key",
+                "repo"
             )
+            : ValueFlags("config-dir", "app-id", "installation-id", "key", "repo");
+        var parsed = CliParser.Parse(
+            args,
+            valueFlags,
+            BoolFlags("global-helper", "verify", "force", "no-copy-key")
+        );
+        if (parsed.HelpRequested)
         {
-            try
-            {
-                if (File.Exists(tempPath))
-                {
-                    File.Delete(tempPath);
-                }
-            }
-            catch
-            {
-                // best effort
-            }
-            throw new GhAppException($"could not write {path}: {ex.Message}", ex);
+            _out.Write(copyBinary ? HelpText.Install : HelpText.Init);
+            return 0;
         }
+        var command = copyBinary ? "install" : "init";
+        if (parsed.Positionals.Count != 0)
+        {
+            _error.WriteLine($"usage: gh-app {command} [flags]");
+            return 1;
+        }
+        if (parsed.IsSet("config"))
+        {
+            _error.WriteLine($"gh-app {command} takes --config-dir, not -config");
+            return 1;
+        }
+
+        var options = new InstallOptions(
+            BinaryPath: parsed.Value("binary"),
+            PrefixDir: parsed.Value("prefix"),
+            ConfigDir: parsed.Value("config-dir"),
+            AppId: FirstSet(parsed, "app-id", "appId"),
+            InstallationId: FirstSet(parsed, "installation-id", "installationId"),
+            Organization: parsed.Value("organization"),
+            KeySourcePath: FirstSet(parsed, "key", "privateKeyFile"),
+            Domain: parsed.Value("domain"),
+            Username: parsed.Value("username"),
+            RepoPath: parsed.Value("repo"),
+            GlobalHelper: parsed.Bool("global-helper"),
+            Verify: parsed.Bool("verify"),
+            Force: parsed.Bool("force"),
+            CopyBinary: copyBinary,
+            CopyKey: !parsed.Bool("no-copy-key")
+        );
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+        var result = await _installer.InstallAsync(options, cts.Token);
+        WriteInstallSummary(result);
+        return 0;
+    }
+
+    private void WriteInstallSummary(InstallResult result)
+    {
+        WriteInstallEvents(result);
+        WriteInstalledPaths(result);
+        WritePostInstallHints(result);
+    }
+
+    private void WriteInstallEvents(InstallResult result)
+    {
+        if (result.BackupConfigPath is not null)
+        {
+            _out.WriteLine($"Backed up existing config to {result.BackupConfigPath}");
+        }
+        if (result.GlobalCredentialKey is not null)
+        {
+            _out.WriteLine(
+                $"Configured global {result.GlobalCredentialKey}={result.GlobalCredentialHelper} (other hosts preserved)."
+            );
+            if (!result.PrefixInPath && result.GlobalCredentialHelper == "gh-app")
+            {
+                _out.WriteLine(
+                    $"warning: add {result.PrefixDir} to PATH before running git so git-credential-gh-app can be found."
+                );
+            }
+        }
+        if (result.Setup is { } setup)
+        {
+            WriteSetupSummary(setup);
+        }
+        if (result.Identity is { } identity)
+        {
+            _out.WriteLine(JsonSerializer.Serialize(identity, IdentityJsonOptions));
+        }
+    }
+
+    private void WriteInstalledPaths(InstallResult result)
+    {
+        _out.WriteLine();
+        _out.WriteLine(result.BinaryPath is not null ? "Installed:" : "Configured:");
+        if (result.BinaryPath is not null)
+        {
+            _out.WriteLine($"  binary: {result.BinaryPath}");
+        }
+        if (result.AliasPath is not null)
+        {
+            _out.WriteLine($"  alias : {result.AliasPath}");
+        }
+        _out.WriteLine($"  config: {result.ConfigPath}");
+        _out.WriteLine($"  key   : {result.KeyPath}");
+    }
+
+    private void WritePostInstallHints(InstallResult result)
+    {
+        if (result.CopiedKeySourcePath is not null)
+        {
+            _out.WriteLine();
+            _out.WriteLine(
+                $"Note: private key was copied; consider removing the original at {result.CopiedKeySourcePath}."
+            );
+        }
+        if (result.PrefixDir is not null && !result.PrefixInPath)
+        {
+            WritePathHint(result.PrefixDir);
+        }
+        var invocation = result.BinaryPath is not null ? $"\"{result.BinaryPath}\"" : "gh-app";
+        _out.WriteLine();
+        _out.WriteLine("Next steps:");
+        _out.WriteLine($"  {invocation} identity -config \"{result.ConfigPath}\" --verify");
+        _out.WriteLine($"  {invocation} setup -config \"{result.ConfigPath}\" <repo>");
+    }
+
+    private void WritePathHint(string prefixDir)
+    {
+        _out.WriteLine();
+        _out.WriteLine("Add the binary directory to PATH:");
+        if (OperatingSystem.IsWindows())
+        {
+            _out.WriteLine(
+                $"  [Environment]::SetEnvironmentVariable(\"PATH\", \"{prefixDir};\" + [Environment]::GetEnvironmentVariable(\"PATH\", \"User\"), \"User\")"
+            );
+            return;
+        }
+        _out.WriteLine($"  export PATH=\"{prefixDir}:$PATH\"");
+    }
+
+    private static string? FirstSet(ParsedArgs parsed, string primary, string alias)
+    {
+        return parsed.IsSet(primary) ? parsed.Value(primary) : parsed.Value(alias);
     }
 
     private async Task<int> RunSetupAsync(string[] args)
