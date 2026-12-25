@@ -4,21 +4,22 @@ namespace GhApp.Tests;
 
 internal static class InstallTestSupport
 {
-    public static string CreateFakeBinary(string root)
-    {
-        var path = Path.Combine(
-            root,
-            OperatingSystem.IsWindows() ? "src-gh-app.exe" : "src-gh-app"
-        );
-        File.WriteAllText(path, "fake-binary");
-        return path;
-    }
-
     public static string NewTempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"gh-app-cs-install-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         return dir;
+    }
+
+    public static (string Root, string BinaryPath) NewTempDirWithBinary()
+    {
+        var dir = NewTempDir();
+        var binaryPath = Path.Combine(
+            dir,
+            OperatingSystem.IsWindows() ? "src-gh-app.exe" : "src-gh-app"
+        );
+        File.WriteAllText(binaryPath, "fake-binary");
+        return (dir, binaryPath);
     }
 
     internal sealed class RecordingGitRunner : IGitRunner

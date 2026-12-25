@@ -7,10 +7,9 @@ public sealed class InstallTests
     [Fact]
     public async Task InstallsBinaryKeyAndConfigNonInteractively()
     {
-        var root = InstallTestSupport.NewTempDir();
+        var (root, sourceBinary) = InstallTestSupport.NewTempDirWithBinary();
         try
         {
-            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
@@ -78,10 +77,9 @@ public sealed class InstallTests
     [Fact]
     public async Task InstallsWithOrganizationAndInteractivePrompts()
     {
-        var root = InstallTestSupport.NewTempDir();
+        var (root, sourceBinary) = InstallTestSupport.NewTempDirWithBinary();
         try
         {
-            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
@@ -124,10 +122,9 @@ public sealed class InstallTests
     [Fact]
     public async Task RefusesOverwriteWithoutForceAndBacksUpWithForce()
     {
-        var root = InstallTestSupport.NewTempDir();
+        var (root, sourceBinary) = InstallTestSupport.NewTempDirWithBinary();
         try
         {
-            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");

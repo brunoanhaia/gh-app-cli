@@ -116,10 +116,9 @@ public sealed class InstallBehaviorTests
     [Fact]
     public async Task GlobalHelperConfiguresDomainScopedKeyOnly()
     {
-        var root = InstallTestSupport.NewTempDir();
+        var (root, sourceBinary) = InstallTestSupport.NewTempDirWithBinary();
         try
         {
-            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
@@ -228,10 +227,9 @@ public sealed class InstallBehaviorTests
     [Fact]
     public async Task RejectsInvalidIdsAndMissingKey()
     {
-        var root = InstallTestSupport.NewTempDir();
+        var (root, sourceBinary) = InstallTestSupport.NewTempDirWithBinary();
         try
         {
-            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
             var dispatcher = TestFiles.CreateDispatcher(
@@ -292,10 +290,9 @@ public sealed class InstallBehaviorTests
             return;
         }
 
-        var root = InstallTestSupport.NewTempDir();
+        var (root, sourceBinary) = InstallTestSupport.NewTempDirWithBinary();
         try
         {
-            var sourceBinary = InstallTestSupport.CreateFakeBinary(root);
             var keySource = TestKeys.WriteKeyFile(Path.Combine(root, "src"));
             var prefixDir = Path.Combine(root, "bin");
             var configDir = Path.Combine(root, "config");
