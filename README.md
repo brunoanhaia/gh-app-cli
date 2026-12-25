@@ -1,10 +1,9 @@
-# gh-app (.NET / C#)
+# Github App CLI (.NET / C#)
 
 A C#/.NET 10 application that authenticates commits and pushes as a GitHub App
 bot, with no webhook, no server, and no `GH_TOKEN` dependency for its own
 authentication. The optional `gh` command passes a short-lived token only to the
-child GitHub CLI process. Documentation, CLI messages, and source comments are
-in en-US.
+child GitHub CLI process.
 
 ## What it does
 
@@ -58,36 +57,59 @@ Recommended paths:
 
 | Item | Path |
 |---|---|
-| Binary | `%LOCALAPPDATA%\Programs\gh-app\gh-app.exe` |
-| Helper alias | `%LOCALAPPDATA%\Programs\gh-app\git-credential-gh-app.exe` |
+| Binary | `%LOCALAPPDATA%\gh-app\bin\gh-app.exe` |
 | Config | `%APPDATA%\gh-app\config.json` |
 | Private key | `%APPDATA%\gh-app\private-key.pem` |
 
 Keep the binary at a stable path. `setup` writes its absolute path into the
 credential helper. If you move the binary or key, run `setup` again.
 
-#### 1. Install the binary
+#### 1. Install and configure
 
-Build or download `gh-app.exe`, then copy it to the stable path:
+Preferred when installed via `dotnet tool install -g gh-app`:
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\gh-app" | Out-Null
-Copy-Item .\bin\gh-app.exe "$env:LOCALAPPDATA\Programs\gh-app\gh-app.exe" -Force
-
-# Required for credential.helper = gh-app
-Copy-Item "$env:LOCALAPPDATA\Programs\gh-app\gh-app.exe" `
-  "$env:LOCALAPPDATA\Programs\gh-app\git-credential-gh-app.exe"
+gh-app init `
+  --app-id 123456 `
+  --installation-id 12345678 `
+  --key "$env:USERPROFILE\Downloads\private-key.pem"
 ```
 
-Add the directory to `PATH` (optional; reopen the terminal afterward):
+Preferred when using a downloaded standalone binary (no script required):
 
 ```powershell
-$current = [Environment]::GetEnvironmentVariable("Path", "User")
+.\gh-app.exe install `
+  --app-id 123456 `
+  --installation-id 12345678 `
+  --key "$env:USERPROFILE\Downloads\private-key.pem"
+```
+
+Both commands copy the key into `%APPDATA%\gh-app\private-key.pem` (unless
+`--no-copy-key` is passed) and remind you to remove the source copy, write
+`config.json` atomically, prompt for missing values interactively, and support
+`--organization`, `--domain`, `--username`, `--repo`, `--verify`,
+`--global-helper` (domain-scoped), `--force`, `--no-copy-key`, `--prefix`,
+`--config-dir`, and `--binary`. On Windows, `install` does not duplicate the
+80 MB binary for an alias; `--global-helper` points directly to
+`!'<installed-path>/gh-app.exe'` (and `init` uses `!gh-app`).
+
+To add the installed binary directory to your User `PATH` permanently (reopen
+the terminal afterward):
+
+```powershell
 [Environment]::SetEnvironmentVariable(
   "Path",
-  "$current;$env:LOCALAPPDATA\Programs\gh-app",
+  "$env:LOCALAPPDATA\gh-app\bin;" + [Environment]::GetEnvironmentVariable("Path", "User"),
   "User"
 )
+```
+
+Manual alternative: copy `gh-app.exe` to a stable path and restrict the key
+ACL:
+
+```powershell
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\gh-app\bin" | Out-Null
+Copy-Item .\bin\gh-app.exe "$env:LOCALAPPDATA\gh-app\bin\gh-app.exe" -Force
 ```
 
 #### 2. Create the GitHub App and store the key
@@ -135,7 +157,7 @@ gh-app identity --verify
 Without `PATH`:
 
 ```powershell
-& "$env:LOCALAPPDATA\Programs\gh-app\gh-app.exe" identity --verify
+& "$env:LOCALAPPDATA\gh-app\bin\gh-app.exe" identity --verify
 ```
 
 The result should contain `slug`, `login`, `id`, `email`, and `repositories`.
@@ -148,8 +170,9 @@ The `origin` remote must use HTTPS.
 gh-app setup C:\workspace\repos\my-repo
 ```
 
-`setup` writes local `user.name`, `user.email`, and a local credential helper,
-resetting inherited local helpers. It does not commit or push.
+`setup` writes local `user.name`, `user.email`, and a local credential helper
+scoped to `credential.https://<domain>.helper`, resetting inherited helpers for
+that domain only (other hosts are preserved). It does not commit or push.
 
 #### 6. Verify the credential helper
 
@@ -183,18 +206,12 @@ git config --global include.path "$env:APPDATA\gh-app\gh-app.gitconfig"
 Add `-include-user` if you want the generated file to set the bot identity
 globally. Without it, use `setup` per repository.
 
-Native helper using the alias:
+Domain-scoped helper (also configured by `gh-app init/install --global-helper`):
 
 ```powershell
-git config --global credential.helper gh-app
-```
-
-If GCM runs first, reset the global helper list in Git Bash:
-
-```bash
-git config --global --unset-all credential.helper
-git config --global --add credential.helper ''
-git config --global --add credential.helper gh-app
+git config --global --unset-all credential.https://github.com.helper
+git config --global --add credential.https://github.com.helper ""
+git config --global --add credential.https://github.com.helper "!gh-app"
 ```
 
 Prefer per-repository `setup` when you do not want a global change.
@@ -233,28 +250,43 @@ Recommended paths:
 Keep the binary at a stable path. `setup` writes its absolute path into the
 credential helper. If you move the binary or key, run `setup` again.
 
-#### 1. Install the binary
+#### 1. Install and configure
 
-Preferred: use the installer. Build first with `bash build.sh`, or pass
-`--binary /path/to/gh-app-linux-amd64`.
+Preferred when installed via `dotnet tool install -g gh-app`:
 
 ```bash
-./install-linux.sh \
+gh-app init \
   --app-id 123456 \
   --installation-id 12345678 \
   --key ~/Downloads/private-key.pem
 ```
 
-The installer:
+Preferred when using a downloaded standalone binary (no shell script or `sudo`
+required):
 
-- installs `gh-app` under `~/.local/bin`;
-- creates `git-credential-gh-app`;
-- copies the key with mode `600`;
-- writes `~/.config/gh-app/config.json` with mode `600`;
-- prompts for missing App ID, installation/org, or key;
-- supports `--organization`, `--domain`, `--username`, `--repo`, `--verify`,
-  `--global-helper`, `--force`, `--prefix`, `--config-dir`, and `--binary`;
-- does not use `sudo` and does not commit or push.
+```bash
+chmod +x ./gh-app-linux-amd64
+./gh-app-linux-amd64 install \
+  --app-id 123456 \
+  --installation-id 12345678 \
+  --key ~/Downloads/private-key.pem
+```
+
+The built-in `install` / `init` commands:
+
+- `install` puts `gh-app` under `~/.local/bin` (Unix) or
+  `%LocalAppData%\gh-app\bin` (Windows) and creates `git-credential-gh-app` on
+  Unix;
+- `init` skips copying the binary (for package-manager / `dotnet tool`
+  installs);
+- copy the key atomically with mode `600` (on Unix) unless `--no-copy-key` is
+  passed, and remind you to remove the source copy;
+- write `config.json` atomically with mode `600` (on Unix);
+- prompt for missing App ID, installation/org, or key when interactive;
+- support `--organization`, `--domain`, `--username`, `--repo`, `--verify`,
+  `--global-helper` (domain-scoped), `--force`, `--no-copy-key`, `--prefix`,
+  `--config-dir`, and `--binary`;
+- do not use `sudo` and do not commit or push.
 
 Manual alternative:
 
@@ -327,8 +359,9 @@ The `origin` remote must use HTTPS.
 gh-app setup ~/repos/my-repo
 ```
 
-`setup` writes local `user.name`, `user.email`, and a local credential helper,
-resetting inherited local helpers. It does not commit or push.
+`setup` writes local `user.name`, `user.email`, and a local credential helper
+scoped to `credential.https://<domain>.helper`, resetting inherited helpers for
+that domain only (other hosts are preserved). It does not commit or push.
 
 #### 6. Verify the credential helper
 
@@ -362,21 +395,15 @@ git config --global include.path ~/.config/gh-app/gh-app.gitconfig
 Add `-include-user` if you want the generated file to set the bot identity
 globally. Without it, use `setup` per repository.
 
-Native helper using the alias:
+Domain-scoped helper (also configured by `gh-app init/install --global-helper`):
 
 ```bash
-git config --global credential.helper gh-app
+git config --global --unset-all credential.https://github.com.helper
+git config --global --add credential.https://github.com.helper ''
+git config --global --add credential.https://github.com.helper gh-app
 ```
 
-If GCM or another helper runs first:
-
-```bash
-git config --global --unset-all credential.helper
-git config --global --add credential.helper ''
-git config --global --add credential.helper gh-app
-```
-
-This affects all repositories. Prefer per-repository `setup` when possible.
+Prefer per-repository `setup` when you do not want a global change.
 
 #### 9. GitHub Enterprise Server
 
@@ -407,6 +434,7 @@ child process. The token is cached in memory by `git-credential-cache`.
 
 ```text
 .gh-app-dotnet/
+  Directory.Build.props
   GhApp.slnx
   global.json
   dotnet-tools.json
@@ -419,9 +447,10 @@ child process. The token is cached in memory by `git-credential-cache`.
     Generate/                gitconfig generation
     Setup/                   local repository configuration
     Helper/                  helper command quoting and executable resolution
+    Install/                 self-contained installer and init wizard
     Services/                application services
+    Support/                 exceptions, atomic file writes, process execution
   tests/GhApp.Tests/         xUnit v3 tests
-  install-linux.sh           Linux install/config helper
   build.ps1
   build.sh
   README.md
@@ -439,7 +468,8 @@ the API, and `System.Text.Json` for config/responses. Dependencies:
 
 Main interfaces:
 
-- `IGhAppService` / `GhAppService` - identity, token, setup, and generate.
+- `IGhAppService` / `GhAppService` - identity, token, setup, `gh` cache orchestration, and generate.
+- `IAppInstaller` / `AppInstaller` - `install` and `init` workflows.
 - `IGitRunner` / `GitRunner`
 - `IRepositorySetup` / `RepositorySetup`
 - `IGitHubAppClientFactory` / `GitHubAppClientFactory`
@@ -515,7 +545,7 @@ Or with a specific runtime:
 DOTNET=/path/to/dotnet bash build.sh
 ```
 
-The script:
+The script reads the default version from `src/GhApp/GhApp.csproj` and:
 
 1. Runs `dotnet tool restore`.
 2. Runs `dotnet csharpier check .`.
@@ -543,6 +573,11 @@ dotnet publish src/GhApp/GhApp.csproj -c Release -r win-x64 --self-contained tru
 
 There is no macOS cross-build in this script; you can add the RIDs
 (`osx-x64`, `osx-arm64`) if needed, but they have not been tested.
+
+GitHub Actions (`.github/workflows/ci.yml` and `release.yml`) runs formatting,
+tests on `ubuntu-latest` and `windows-latest`, `dotnet pack` (NuGet tool
+`gh-app`), and publishes self-contained `win-x64`, `linux-x64`, and
+`linux-arm64` binaries to GitHub Releases.
 
 ## SSH redirect and credential cache
 
@@ -670,6 +705,35 @@ in the guide table.
 
 ## Commands
 
+### `init` and `install`
+
+- `gh-app init` configures `config.json` and the private key without copying
+  the binary (ideal for `dotnet tool install -g gh-app` or package-manager
+  installs).
+- `gh-app install` also self-installs the current executable (`~/.local/bin` on
+  Unix, `%LocalAppData%\gh-app\bin` on Windows) and creates the
+  `git-credential-gh-app` symlink alias on Unix.
+
+```bash
+gh-app init --app-id 123456 --installation-id 12345678 --key ~/Downloads/private-key.pem
+gh-app install --app-id 123456 --installation-id 12345678 --key ~/Downloads/private-key.pem
+```
+
+Key flags:
+
+- `--app-id` (alias `-appId`), `--installation-id` (alias `-installationId`),
+  `--organization`, `--key` (alias `-privateKeyFile`), `--domain`, `--username`.
+- `--no-copy-key`: references the key path directly instead of copying it. When
+  the key *is* copied, the CLI reminds you to delete the original copy.
+- `--config-dir DIR`, `--prefix DIR` (`install`), `--binary PATH` (`install`).
+- `--global-helper`: configures `credential.https://<domain>.helper` globally
+  (preserving other hosts). Uses `gh-app` on Unix `install` (via symlink),
+  `!'<installed-path>/gh-app.exe'` on Windows `install`, and `!gh-app` on `init`.
+- `--repo PATH`, `--verify`: runs repository setup and/or identity verification
+  right after configuring.
+- `--force`: allows overwriting existing `config.json` and key (backing up
+  `config.json` before overwriting the key).
+
 ### `identity`
 
 ```powershell
@@ -711,12 +775,15 @@ The child exit code becomes the `gh-app gh` exit code.
 
 The first call resolves the installation ID, looks up the token in
 `git-credential-cache`, mints a token on a miss, and stores it in the cache. The
-cache key is namespaced by app and installation:
+cache key is namespaced by app and installation (or organization when
+`installationId` is omitted, so cache hits avoid calling
+`/orgs/<org>/installation`):
 
 ```text
 protocol=https
 host=<domain>
 path=gh-app/<appId>/<installationId>
+# or: path=gh-app/<appId>/org/<organization>
 ```
 
 The cache uses `git-credential-cache --timeout=3300`. A cached token is reused
@@ -818,8 +885,10 @@ Generates a gitconfig with:
 gh-app generate -output gh-app.gitconfig
 ```
 
-`-output` writes UTF-8 without a BOM. Use `-output` on Windows to avoid the BOM
-from PowerShell 5.1 `>` redirection.
+`-output` writes UTF-8 without a BOM atomically (via a temp file in the target
+directory and `File.Move`), preserving existing Unix file modes and defaulting
+new files to `0600`. Use `-output` on Windows to avoid the BOM from PowerShell
+5.1 `>` redirection.
 
 Options:
 
@@ -877,8 +946,8 @@ The command:
 2. Requires an HTTPS `origin` remote on the configured domain.
 3. Confirms that the exact repository is in the installation.
 4. Writes local `user.name` and `user.email`.
-5. Resets inherited `credential.helper` and URL-specific helpers and adds this
-   app's helper.
+5. Resets inherited helpers for `credential.https://<domain>.helper` only
+   (preserving other hosts) and adds this app's helper.
 6. Prints test commands, but **does not execute** commit or push.
 
 The written helper contains the app ID, installation ID, key path, and username;
@@ -890,7 +959,12 @@ it does not contain a token. If you move the binary or key, run `setup` again.
 gh-app version
 gh-app version --verbose
 gh-app help
+gh-app help install
+gh-app help init
 ```
+
+`gh-app help <command>` displays command-specific usage for `init`, `install`,
+`identity`, `token`, `credential`, `generate`, `setup`, and `version`.
 
 ## Using with OpenCode
 
@@ -932,13 +1006,20 @@ uses standard .NET TLS validation and offers no way to disable verification.
 ## Security
 
 - The private key is the main secret: use `chmod 600` on Linux and a restricted
-  ACL on Windows.
+  ACL on Windows. After `install`/`init` copies a key, remove the original copy
+  (e.g., in `Downloads`), or pass `--no-copy-key`.
+- Loaded private key bytes are zeroed in memory via
+  `CryptographicOperations.ZeroMemory` in `finally` blocks after commands
+  finish.
+- Config and generated gitconfig writes are atomic and preserve existing Unix
+  file modes (defaulting new files to `0600`).
 - The app does not persist installation tokens on disk.
 - `generate` and `gh-app gh` may use `git-credential-cache`, which keeps tokens
   in memory; clear it with `git credential-cache exit`.
 - `gh-app gh` passes the token only in the child process environment and removes
   inherited GitHub token variables first.
-- The helper only responds to HTTPS on the configured host (port 443 or the
+- The credential helper fails closed when `host` and `url` are missing or
+  mismatch, and only responds to HTTPS on the configured host (port 443 or the
   explicit GHE domain port).
 - Errors do not print tokens. The `token` command prints by design.
 - `config.json` and the helper contain the app ID, installation ID, and key
@@ -1058,9 +1139,10 @@ dotnet test --solution GhApp.slnx -c Release
 `global.json` selects the **Microsoft.Testing.Platform (MTP)** runner for .NET
 10 `dotnet test`.
 
-- 99 xUnit v3 tests, covering config, JWT, fake API, credential, gitconfig,
-  remote URL, parser, `gh` environment/cache orchestration, and setup with a
-  temporary repository.
+- 127 xUnit v3 tests, covering config, JWT, fake API, credential, gitconfig,
+  remote URL, parser, `gh` environment/cache orchestration, `init`/`install`
+  workflows, and setup with a temporary repository (3 Unix-only tests are
+  skipped on Windows).
 - Manual validation against the real app: `identity`, `identity --verify`,
   `token`, `credential get`, `generate`, `setup`, `git credential fill`, and
   `git ls-remote`.

@@ -7,6 +7,7 @@ using GhApp.Credential;
 using GhApp.Git;
 using GhApp.GitHub;
 using GhApp.Helper;
+using GhApp.Install;
 using GhApp.Services;
 using GhApp.Settings;
 using GhApp.Setup;
@@ -299,9 +300,11 @@ internal static class TestFiles
         IGitHubAppClientFactory factory,
         IExecutableResolver? resolver = null,
         IGitCredentialCache? credentialCache = null,
-        IGhCliRunner? ghCli = null
+        IGhCliRunner? ghCli = null,
+        IAppInstaller? installer = null
     )
     {
+        var console = new ConsoleContext(output, error, input, inputRedirected);
         var git = new GitRunner();
         var service = new GhAppService(
             factory,
@@ -309,10 +312,11 @@ internal static class TestFiles
             resolver ?? new FakeExecutableResolver()
         );
         return new CommandDispatcher(
-            new ConsoleContext(output, error, input, inputRedirected),
+            console,
             service,
             credentialCache ?? new FakeGitCredentialCache(),
-            ghCli ?? new FakeGhCliRunner()
+            ghCli ?? new FakeGhCliRunner(),
+            installer ?? new AppInstaller(console, git, service)
         );
     }
 }

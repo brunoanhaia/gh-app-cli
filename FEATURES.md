@@ -4,6 +4,8 @@ Features of the C#/.NET 10 `gh-app` implementation.
 
 ## CLI
 
+- `init` (configuration wizard without copying the binary)
+- `install` (self-contained cross-platform installer)
 - `identity`
 - `identity --verify`
 - `token`
@@ -12,7 +14,7 @@ Features of the C#/.NET 10 `gh-app` implementation.
 - `generate`
 - `setup`
 - `version` / `version --verbose`
-- `help`
+- `help` / `help <command>`
 - Flags before or after the operation/repository.
 - Alternative form: `gh-app -config ... get`.
 - `-v`, `-version`, `--version`.
@@ -88,15 +90,26 @@ Features of the C#/.NET 10 `gh-app` implementation.
 - Per-account contexts use `useHttpPath=true`; host cache comes last in the
   generated config.
 
-## Linux installer
+## Built-in installer and setup wizard (`gh-app install` / `gh-app init`)
 
-- `install-linux.sh` installs the binary under `~/.local/bin` by default.
-- Creates the `git-credential-gh-app` alias.
-- Copies the private key with mode `600`.
-- Writes `~/.config/gh-app/config.json` with mode `600`.
-- Accepts App ID, installation ID or organization, domain, and username.
-- Supports `--global-helper`, `--repo`, `--verify`, `--force`, and custom paths.
-- Does not use `sudo`, commit, or push.
+- `gh-app init` configures `config.json` and the private key without copying
+  the binary (for `dotnet tool install -g gh-app` or package-manager installs).
+- `gh-app install` also self-installs the binary under `~/.local/bin` (Unix) or
+  `%LocalAppData%\gh-app\bin` (Windows) by default.
+- Creates the `git-credential-gh-app` symlink alias on Unix (`install`).
+- Copies the private key atomically with mode `600` (on Unix) unless
+  `--no-copy-key` is passed; reminds the user to remove the source key after
+  copying.
+- Writes `config.json` atomically with `System.Text.Json` and mode `600`.
+- Accepts App ID, installation ID or organization, domain, and username (and
+  prompts interactively when omitted).
+- Supports `--global-helper` (domain-scoped: `gh-app` on Unix `install` via
+  symlink, `!'<path>/gh-app.exe'` on Windows `install`, `!gh-app` on `init`),
+  `--repo`, `--verify`, `--force`, `--no-copy-key`, `--binary`, `--prefix`, and
+  `--config-dir`.
+- Backs up `config.json` before overwriting the private key when `--force` is
+  used.
+- Does not use `sudo`, external shell scripts, commit, or push.
 
 ## Repository setup
 
@@ -132,7 +145,7 @@ Features of the C#/.NET 10 `gh-app` implementation.
 
 - .NET 10, `net10.0`, nullable enabled, and warnings as errors across both
   projects via `Directory.Build.props`.
-- xUnit v3 with MTP (`xunit.v3.mtp-v2` 4.0.2) and 117 tests.
+- xUnit v3 with MTP (`xunit.v3.mtp-v2` 4.0.2) and 127 tests.
 - `global.json` enables Microsoft.Testing.Platform for `dotnet test`.
 - CSharpier 1.3.0 as a local tool.
 - `build.ps1`/`build.sh` read default `<Version>` from `src/GhApp/GhApp.csproj`,
@@ -148,8 +161,8 @@ Features of the C#/.NET 10 `gh-app` implementation.
 - Dependabot (`dependabot.yml`) tracks `nuget` (ignoring major bumps beyond
   `net10.0` for `Microsoft.Extensions.DependencyInjection`) and
   `github-actions`.
-- `install-linux.sh` provides a user-level Linux installation/configuration
-  flow with architecture auto-detection and domain-scoped `--global-helper`.
+- `gh-app install` provides a self-contained, cross-platform user-level
+  installation/configuration flow with domain-scoped `--global-helper`.
 - RIDs: `win-x64`, `linux-x64`, `linux-arm64`.
 - `InvariantGlobalization` to reduce the ICU dependency on Linux.
 - Coverage is not included by default; if needed, use `coverlet.MTP` 10.1.0.
@@ -172,6 +185,8 @@ Features of the C#/.NET 10 `gh-app` implementation.
 
 - `dotnet test --solution GhApp.slnx -c Release`: 99 tests passed.
 - `dotnet csharpier check .`: passed.
+- `init` (configuration wizard without copying the binary)
+- `install` (self-contained cross-platform installer)
 - `identity`, `identity --verify`, `token`, and `credential get` against the real
   GitHub API.
 - `generate -output` and use of the generated file.
