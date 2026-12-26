@@ -4,7 +4,7 @@
     <AssemblyName>gh-app</AssemblyName>
     <RootNamespace>GhApp</RootNamespace>
     <PackageId>gh-app</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>Bruno Anhaia</Authors>
     <Description>Local GitHub App CLI and Git credential helper for authenticating commits, pushes, and gh commands without webhooks or servers.</Description>
     <RepositoryUrl>https://github.com/brunoanhaia/gh-app-cli</RepositoryUrl>
@@ -18,14 +18,14 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\"/>
   </ItemGroup>
 
   <ItemGroup>
-    <InternalsVisibleTo Include="GhApp.Tests" />
+    <InternalsVisibleTo Include="GhApp.Tests"/>
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16"/>
   </ItemGroup>
 </Project>
