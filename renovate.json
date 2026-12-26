@@ -1,0 +1,3 @@
+{
+  "extends": ["github>orih-labs/renovate-config"]
+}
